@@ -1,9 +1,11 @@
 # ==============================================================================
-# Anysend 服务端 Docker Compose（零外部配置文件依赖，可直接粘贴进 1Panel 编排）
-# - 复用 1Panel 已有外部网络 1panel-network
-# - ntfy 全部通过环境变量配置，无需挂载 server.yml
-# - iroh-relay 使用 --dev HTTP 模式（后续配好域名反代可再切回 config.toml）
-# - anysend-hub 临时暴露 8080 端口，方便跳过域名直接用 IP:8080 验证
+# Anysend 服务端 Docker Compose（IP 直连验证版：跳过域名 / 无反代）
+# - anysend-hub：宿主机 8080 -> 容器 8080，直接访问 http://149.118.43.128:8080
+# - iroh-relay：把宿主机 ./iroh-relay 目录挂到 /config，再用 --config-path 指向里面的
+#   config.toml。不要再把“单个文件”直接挂到容器里不存在的路径，否则宿主机文件缺失时
+#   Docker 会自动把它建成目录，iroh-relay 就会报 config-path must be a file
+# - ntfy：全部通过 NTFY_* 环境变量配置，不再挂载 server.yml
+# - 使用独立 bridge 网络 anysend-net，不依赖 1panel-network
 # ==============================================================================
 
 services:
@@ -15,17 +17,18 @@ services:
       - "8080:8080"
     environment:
       - TZ=${TZ:-Asia/Shanghai}
-      - RUST_LOG=info,anysend_hub=debug
+      - RUST_LOG=info
       - BIND_ADDR=0.0.0.0:8080
       - DATA_DIR=/data
       - ADMIN_TOKEN=${ANYSEND_ADMIN_TOKEN:-change-me-admin-token-please-use-random}
       - ADMIN_USERNAME=${ANYSEND_ADMIN_USERNAME:-admin}
       - ADMIN_DISPLAY_NAME=${ANYSEND_ADMIN_DISPLAY_NAME:-Admin}
-      - PUBLIC_URL=${HUB_PUBLIC_URL:-http://149.118.43.128:8080}
-      - RELAY_URL=${RELAY_PUBLIC_URL:-}
+      # 验证阶段固定用公网 IP，避免旧 .env 里的 https://hub.example.com 把地址覆盖掉
+      - PUBLIC_URL=http://149.118.43.128:8080
+      - RELAY_URL=http://149.118.43.128:3340
       - NTFY_ENABLED=${NTFY_ENABLED:-true}
       - NTFY_INTERNAL_URL=http://anysend-ntfy:80
-      - NTFY_PUBLIC_URL=${NTFY_PUBLIC_URL:-}
+      - NTFY_PUBLIC_URL=http://149.118.43.128:8081
       - NTFY_TOKEN=${NTFY_TOKEN:-}
       - MAX_BLOB_SIZE_MB=${ANYSEND_MAX_BLOB_SIZE_MB:-512}
       - MAX_TOTAL_BLOBS_GB=${ANYSEND_MAX_TOTAL_BLOBS_GB:-20}
@@ -33,19 +36,24 @@ services:
     volumes:
       - ./data/hub:/data
     networks:
-      - 1panel-network
+      - anysend-net
     depends_on:
       - ntfy
+      - iroh-relay
 
   iroh-relay:
     image: n0computer/iroh-relay:latest
     container_name: anysend-iroh-relay
     restart: unless-stopped
-    command: ["--dev"]
+    # 镜像 ENTRYPOINT 就是 /iroh-relay，这里只传参数。配置文件位于挂载目录 /config 内
+    command: ["--config-path", "/config/config.toml"]
+    volumes:
+      - ./iroh-relay:/config:ro
     ports:
+      - "3340:3340"
       - "3478:3478/udp"
     networks:
-      - 1panel-network
+      - anysend-net
 
   ntfy:
     image: binwiederhier/ntfy:latest
@@ -54,21 +62,25 @@ services:
     command: ["serve"]
     environment:
       - TZ=${TZ:-Asia/Shanghai}
-      - NTFY_BASE_URL=${NTFY_PUBLIC_URL:-http://149.118.43.128:8081}
+      - NTFY_BASE_URL=http://149.118.43.128:8081
       - NTFY_LISTEN_HTTP=:80
-      - NTFY_BEHIND_PROXY=true
+      - NTFY_BEHIND_PROXY=false
       - NTFY_CACHE_FILE=/var/cache/ntfy/cache.db
       - NTFY_CACHE_DURATION=24h
+      - NTFY_ATTACHMENT_CACHE_DIR=/var/cache/ntfy/attachments
       - NTFY_AUTH_FILE=/var/cache/ntfy/auth.db
-      - NTFY_AUTH_DEFAULT_ACCESS=deny-all
+      # 验证阶段临时允许匿名读写，方便 Hub 未配置 NTFY_TOKEN 也能推送；
+      # 跑通后按 docs/DEPLOY.md 创建用户和 token，把这里改回 deny-all 并填 NTFY_TOKEN
+      - NTFY_AUTH_DEFAULT_ACCESS=read-write
       - NTFY_ENABLE_LOGIN=true
       - NTFY_WEB_ROOT=app
     volumes:
       - ./data/ntfy/cache:/var/cache/ntfy
+    ports:
+      - "8081:80"
     networks:
-      - 1panel-network
+      - anysend-net
 
 networks:
-  1panel-network:
-    external: true
-    name: 1panel-network
+  anysend-net:
+    driver: bridge
