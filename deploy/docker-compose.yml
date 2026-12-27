@@ -1,11 +1,12 @@
 # ==============================================================================
 # Anysend 服务端 Docker Compose（IP 直连验证版：跳过域名 / 无反代）
-# - anysend-hub：宿主机 8080 -> 容器 8080，直接访问 http://149.118.43.128:8080
+# - anysend-hub：宿主机 18080 -> 容器 8080，直接访问 http://149.118.43.128:18080
+#   （容器内 hub 仍监听 8080，只是不再占用宿主机 8080，避让 1Panel 已有服务）
 # - iroh-relay：把宿主机 ./iroh-relay 目录挂到 /config，再用 --config-path 指向里面的
-#   config.toml。不要再把“单个文件”直接挂到容器里不存在的路径，否则宿主机文件缺失时
+#   config.toml。不要把“单个文件”直接挂到容器里不存在的路径，否则宿主机文件缺失时
 #   Docker 会自动把它建成目录，iroh-relay 就会报 config-path must be a file
 # - ntfy：全部通过 NTFY_* 环境变量配置，不再挂载 server.yml
-# - 使用独立 bridge 网络 anysend-net，不依赖 1panel-network
+# - 加入 1Panel 已有的外部网络 1panel-network（需先在 1Panel 里存在）
 # ==============================================================================
 
 services:
@@ -14,7 +15,7 @@ services:
     container_name: anysend-hub
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "18080:8080"
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - RUST_LOG=info
@@ -24,7 +25,7 @@ services:
       - ADMIN_USERNAME=${ANYSEND_ADMIN_USERNAME:-admin}
       - ADMIN_DISPLAY_NAME=${ANYSEND_ADMIN_DISPLAY_NAME:-Admin}
       # 验证阶段固定用公网 IP，避免旧 .env 里的 https://hub.example.com 把地址覆盖掉
-      - PUBLIC_URL=http://149.118.43.128:8080
+      - PUBLIC_URL=http://149.118.43.128:18080
       - RELAY_URL=http://149.118.43.128:3340
       - NTFY_ENABLED=${NTFY_ENABLED:-true}
       - NTFY_INTERNAL_URL=http://anysend-ntfy:80
@@ -36,7 +37,7 @@ services:
     volumes:
       - ./data/hub:/data
     networks:
-      - anysend-net
+      - 1panel-network
     depends_on:
       - ntfy
       - iroh-relay
@@ -53,7 +54,7 @@ services:
       - "3340:3340"
       - "3478:3478/udp"
     networks:
-      - anysend-net
+      - 1panel-network
 
   ntfy:
     image: binwiederhier/ntfy:latest
@@ -79,8 +80,9 @@ services:
     ports:
       - "8081:80"
     networks:
-      - anysend-net
+      - 1panel-network
 
 networks:
-  anysend-net:
-    driver: bridge
+  1panel-network:
+    external: true
+    name: 1panel-network
