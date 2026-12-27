@@ -5,14 +5,14 @@ use crate::auth::{api_err, require_admin, ApiError};
 use crate::config::AppConfig;
 use crate::db;
 use crate::models::{
-    AdminDeviceRow, AdminMessageRow, AdminSettings, AdminStats, AdminUserRow, InviteInfo,
+    AdminDeviceRow, AdminMessageRow, AdminSettings, AdminStats, AdminUserRow,
     MessageListQuery, UpdateDeviceDisabledRequest, UpdateSettingsRequest,
 };
 use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Html;
-use axum::routing::{delete, get, patch, put};
+use axum::routing::delete;
 use axum::{Json, Router};
 use rusqlite::{params, Connection};
 use serde_json::json;
@@ -125,7 +125,7 @@ async fn admin_list_users(
              FROM users u ORDER BY u.created_at ASC",
         )
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let rows = stmt
+    let mapped = stmt
         .query_map([], |r| {
             Ok(AdminUserRow {
                 user_id: r.get(0)?,
@@ -137,9 +137,9 @@ async fn admin_list_users(
                 message_count: r.get(6)?,
             })
         })
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .collect::<Result<Vec<_>, _>>()
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let collected = mapped.collect::<Result<Vec<_>, _>>();
+    let rows = collected.map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(rows))
 }
 
@@ -159,10 +159,11 @@ async fn admin_delete_user(
                  WHERE owner_device_id IN (SELECT device_id FROM devices WHERE user_id = ?1)",
             )
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        stmt.query_map(params![user_id], |r| r.get(0))
-            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        let mapped = stmt
+            .query_map(params![user_id], |r| r.get(0))
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let collected = mapped.collect::<Result<Vec<_>, _>>();
+        collected.map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     };
 
     let blobs = conn
@@ -210,7 +211,7 @@ async fn admin_list_devices(
              ORDER BY d.last_seen_at DESC",
         )
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let rows = stmt
+    let mapped = stmt
         .query_map([], |r| {
             Ok(AdminDeviceRow {
                 device_id: r.get(0)?,
@@ -223,9 +224,9 @@ async fn admin_list_devices(
                 pending_messages: r.get(7)?,
             })
         })
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .collect::<Result<Vec<_>, _>>()
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let collected = mapped.collect::<Result<Vec<_>, _>>();
+    let rows = collected.map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(rows))
 }
 
@@ -241,10 +242,11 @@ async fn admin_delete_device(
         let mut stmt = conn
             .prepare("SELECT disk_path FROM offline_blobs WHERE owner_device_id = ?1")
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        stmt.query_map(params![device_id], |r| r.get(0))
-            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        let mapped = stmt
+            .query_map(params![device_id], |r| r.get(0))
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let collected = mapped.collect::<Result<Vec<_>, _>>();
+        collected.map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     };
 
     let blobs = conn
@@ -351,7 +353,7 @@ async fn admin_list_messages(
     let mut stmt = conn
         .prepare(&sql)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let rows = stmt
+    let mapped = stmt
         .query_map(rusqlite::params_from_iter(args.iter()), |r| {
             Ok(AdminMessageRow {
                 msg_id: r.get(0)?,
@@ -364,9 +366,9 @@ async fn admin_list_messages(
                 expire_at: r.get(7)?,
             })
         })
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .collect::<Result<Vec<_>, _>>()
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let collected = mapped.collect::<Result<Vec<_>, _>>();
+    let rows = collected.map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "total": total, "messages": rows })))
 }
 
