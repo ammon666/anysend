@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AnySend Hub 管理后台</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #f5f6f8; color: #1f2328; }
+  header { background: #1f2937; color: #fff; padding: 12px 20px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0 8px 0 0; }
+  header input { padding: 6px 10px; border-radius: 6px; border: none; font-size: 13px; min-width: 300px; }
+  nav { display: flex; gap: 4px; padding: 8px 20px; background: #fff; border-bottom: 1px solid #e1e4e8; flex-wrap: wrap; }
+  nav button { border: none; background: none; padding: 8px 14px; cursor: pointer; font-size: 14px; border-radius: 6px; color: #1f2328; }
+  nav button.active { background: #2563eb; color: #fff; }
+  main { padding: 16px 20px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e1e4e8; font-size: 13px; }
+  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid #eee; word-break: break-all; }
+  th { background: #f6f8fa; }
+  .btn { padding: 4px 10px; font-size: 12px; border-radius: 6px; border: 1px solid #d0d7de; background: #f6f8fa; cursor: pointer; margin-right: 4px; }
+  .btn.danger { color: #cf222e; border-color: #cf222e; }
+  .cards { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .card { background: #fff; border: 1px solid #e1e4e8; border-radius: 8px; padding: 14px 18px; min-width: 140px; }
+  .card b { font-size: 22px; display: block; }
+  .muted { color: #656d76; font-size: 12px; }
+  #msg { position: fixed; right: 16px; bottom: 16px; background: #1f2937; color: #fff; padding: 10px 14px; border-radius: 8px; display: none; max-width: 420px; font-size: 13px; z-index: 10; }
+  .panel { background: #fff; border: 1px solid #e1e4e8; border-radius: 8px; padding: 16px; max-width: 560px; }
+  label { display: block; margin: 12px 0 4px; font-size: 13px; font-weight: 600; }
+  .filters input { padding: 6px 8px; margin-right: 8px; border: 1px solid #d0d7de; border-radius: 6px; font-size: 13px; width: 260px; }
+  .toolbar { margin-bottom: 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AnySend Hub 管理后台</h1>
+  <input id="token" type="password" placeholder="粘贴 ADMIN_TOKEN" oninput="saveToken(this.value)">
+  <button class="btn" onclick="load()">刷新</button>
+</header>
+<nav id="nav"></nav>
+<main id="content"></main>
+<div id="msg"></div>
+<script>
+var TOKEN = localStorage.getItem('anysend_admin_token') || '';
+document.getElementById('token').value = TOKEN;
+function saveToken(v) { TOKEN = v.trim(); localStorage.setItem('anysend_admin_token', TOKEN); }
+function toast(t) {
+  var m = document.getElementById('msg');
+  m.textContent = t; m.style.display = 'block';
+  clearTimeout(m._t);
+  m._t = setTimeout(function() { m.style.display = 'none'; }, 5000);
+}
+function api(method, path, body) {
+  return fetch(path, {
+    method: method,
+    headers: { 'Authorization': 'Bearer ' + TOKEN },
+    body: body ? JSON.stringify(body) : undefined
+  }).then(function(r) {
+    return r.json().catch(function() { return {}; }).then(function(j) {
+      if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+      return j;
+    });
+  });
+}
+function esc(s) {
+  var d = document.createElement('div');
+  d.textContent = (s === null || s === undefined) ? '' : s;
+  return d.innerHTML;
+}
+function fmtTime(ts) { if (!ts) return '-'; return new Date(ts * 1000).toLocaleString(); }
+function refresh() { load(); toast('已刷新'); }
+
+var PAGES = ['stats', 'users', 'devices', 'messages', 'invites', 'settings'];
+var NAMES = { stats: '概览', users: '用户', devices: '设备', messages: '历史消息', invites: '邀请码', settings: '配置' };
+var current = 'stats';
+function renderNav() {
+  var nav = document.getElementById('nav');
+  nav.innerHTML = '';
+  PAGES.forEach(function(p) {
+    var b = document.createElement('button');
+    b.textContent = NAMES[p];
+    if (p === current) b.className = 'active';
+    b.onclick = function() { current = p; renderNav(); load(); };
+    nav.appendChild(b);
+  });
+}
+function table(headers, rows) {
+  var html = '<table><tr>';
+  headers.forEach(function(h) { html += '<th>' + h + '</th>'; });
+  html += '</tr>';
+  rows.forEach(function(r) {
+    html += '<tr>';
+    r.forEach(function(cell) { html += '<td>' + cell + '</td>'; });
+    html += '</tr>';
+  });
+  return html + '</table>';
+}
+function load() {
+  var c = document.getElementById('content');
+  c.innerHTML = '<p class="muted">加载中…</p>';
+  if (!TOKEN) { c.innerHTML = '<p class="muted">请先在上方输入 ADMIN_TOKEN</p>'; return; }
+  if (current === 'stats') return loadStats(c);
+  if (current === 'users') return loadUsers(c);
+  if (current === 'devices') return loadDevices(c);
+  if (current === 'messages') return loadMessages(c);
+  if (current === 'invites') return loadInvites(c);
+  if (current === 'settings') return loadSettings(c);
+}
+
+function loadStats(c) {
+  api('GET', '/api/v1/admin/stats').then(function(s) {
+    var items = [
+      ['用户', s.users], ['设备', s.devices], ['群组', s.groups],
+      ['离线消息', s.offline_messages], ['离线文件', s.offline_blobs],
+      ['文件占用 (MB)', (s.blob_disk_bytes / 1048576).toFixed(1)],
+      ['邀请码', s.invites], ['Webhook', s.webhooks]
+    ];
+    var html = '<div class="cards">';
+    items.forEach(function(it) {
+      html += '<div class="card"><b>' + it[1] + '</b><span class="muted">' + it[0] + '</span></div>';
+    });
+    c.innerHTML = html + '</div>';
+  }).catch(fail(c));
+}
+function fail(c) { return function(e) { c.innerHTML = ''; toast('加载失败: ' + e.message); }; }
+
+function loadUsers(c) {
+  api('GET', '/api/v1/admin/users').then(function(rows) {
+    var body = rows.map(function(u) {
+      return [
+        esc(u.username) + '<br><span class="muted">' + esc(u.user_id) + '</span>',
+        esc(u.display_name), esc(u.role), u.device_count, u.message_count,
+        fmtTime(u.created_at),
+        '<button class="btn danger" onclick=\'delUser("' + esc(u.user_id) + '","' + esc(u.username) + '")\'>删除</button>'
+      ];
+    });
+    c.innerHTML = table(['用户', '显示名', '角色', '设备数', '消息数', '创建时间', '操作'], body);
+  }).catch(fail(c));
+}
+function delUser(id, name) {
+  if (!confirm('确定删除用户 ' + name + ' ？其设备、离线消息与文件将一并删除。')) return;
+  api('DELETE', '/api/v1/admin/users/' + id).then(function(j) {
+    toast('已删除用户，消息 ' + j.deleted_messages + ' 条，文件 ' + j.deleted_blobs + ' 个');
+    load();
+  }).catch(function(e) { toast(e.message); });
+}
+
+function loadDevices(c) {
+  api('GET', '/api/v1/admin/devices').then(function(rows) {
+    var body = rows.map(function(d) {
+      var ops = '<button class="btn" onclick=\'toggleDevice("' + esc(d.device_id) + '",' + (d.disabled ? 'false' : 'true') + ')\'>' + (d.disabled ? '启用' : '禁用') + '</button>' +
+                '<button class="btn danger" onclick=\'delDevice("' + esc(d.device_id) + '","' + esc(d.device_name) + '")\'>删除</button>';
+      return [
+        esc(d.device_name) + '<br><span class="muted">' + esc(d.device_id) + '</span>',
+        esc(d.username), esc(d.platform), d.pending_messages,
+        fmtTime(d.last_seen_at),
+        d.disabled ? '<span class="muted">已禁用</span>' : '正常',
+        ops
+      ];
+    });
+    c.innerHTML = table(['设备', '用户', '平台', '待投递', '最后在线', '状态', '操作'], body);
+  }).catch(fail(c));
+}
+function toggleDevice(id, disabled) {
+  api('PATCH', '/api/v1/admin/devices/' + id, { disabled: disabled }).then(function() {
+    toast(disabled ? '设备已禁用' : '设备已启用');
+    load();
+  }).catch(function(e) { toast(e.message); });
+}
+function delDevice(id, name) {
+  if (!confirm('确定删除设备 ' + name + ' ？其离线消息与文件将一并删除。')) return;
+  api('DELETE', '/api/v1/admin/devices/' + id).then(function(j) {
+    toast('已删除设备，消息 ' + j.deleted_messages + ' 条');
+    load();
+  }).catch(function(e) { toast(e.message); });
+}
+
+var msgFilter = { device_id: '', user_id: '', limit: 100 };
+function loadMessages(c) {
+  var q = '?limit=' + msgFilter.limit;
+  if (msgFilter.device_id) q += '&device_id=' + encodeURIComponent(msgFilter.device_id);
+  if (msgFilter.user_id) q += '&user_id=' + encodeURIComponent(msgFilter.user_id);
+  api('GET', '/api/v1/admin/messages' + q).then(function(j) {
+    var body = j.messages.map(function(m) {
+      return [
+        '<span class="muted">' + esc(m.msg_id) + '</span>',
+        esc(m.from_user_id), esc(m.to_user_id || '-'), esc(m.to_device_id),
+        esc(m.msg_type), esc(m.group_id || '-'),
+        fmtTime(m.created_at), fmtTime(m.expire_at)
+      ];
+    });
+    var toolbar = '<div class="toolbar">' +
+      '<span class="muted">共 ' + j.total + ' 条，当前显示 ' + j.messages.length + ' 条</span>' +
+      '<input id="f-device" placeholder="按设备ID过滤" value="' + esc(msgFilter.device_id) + '">' +
+      '<input id="f-user" placeholder="按用户ID过滤" value="' + esc(msgFilter.user_id) + '">' +
+      '<button class="btn" onclick="applyFilter()">过滤</button>' +
+      '<button class="btn" onclick="load()">刷新</button>' +
+      '<button class="btn danger" onclick="delMessages()">删除当前范围消息</button>' +
+      '</div>';
+    c.innerHTML = toolbar + table(['消息ID', '发送方', '接收用户', '接收设备', '类型', '群组', '创建时间', '过期时间'], body);
+  }).catch(fail(c));
+}
+function applyFilter() {
+  msgFilter.device_id = document.getElementById('f-device').value.trim();
+  msgFilter.user_id = document.getElementById('f-user').value.trim();
+  load();
+}
+function delMessages() {
+  var scope = (msgFilter.device_id || msgFilter.user_id) ?
+    '按当前过滤条件' : '全部';
+  if (!confirm('确定删除 ' + scope + ' 的历史消息？此操作不可恢复。')) return;
+  var q = [];
+  if (msgFilter.device_id) q.push('device_id=' + encodeURIComponent(msgFilter.device_id));
+  if (msgFilter.user_id) q.push('user_id=' + encodeURIComponent(msgFilter.user_id));
+  var path = '/api/v1/admin/messages' + (q.length ? '?' + q.join('&') : '');
+  api('DELETE', path).then(function(j) {
+    toast('已删除 ' + j.deleted_messages + ' 条消息');
+    load();
+  }).catch(function(e) { toast(e.message); });
+}
+
+function loadInvites(c) {
+  api('GET', '/api/v1/admin/invites').then(function(rows) {
+    var toolbar = '<div class="toolbar">' +
+      '<input id="iv-max" type="number" value="10" style="width:80px"> <span class="muted">次数</span>' +
+      '<input id="iv-hours" type="number" value="72" style="width:90px"> <span class="muted">有效小时</span>' +
+      '<input id="iv-note" placeholder="备注" style="width:160px">' +
+      '<button class="btn" onclick="createInvite()">新建邀请码</button>' +
+      '</div>';
+    var body = rows.map(function(v) {
+      var used = v.used_count + '/' + v.max_uses;
+      var expired = v.expire_at * 1000 < Date.now();
+      return [
+        '<b>' + esc(v.code) + '</b>', used, esc(v.note || ''),
+        fmtTime(v.expire_at) + (expired ? ' <span class="muted">(已过期)</span>' : ''),
+        '<button class="btn danger" onclick=\'delInvite("' + esc(v.code) + '")\'>删除</button>'
+      ];
+    });
+    c.innerHTML = toolbar + table(['邀请码', '使用情况', '备注', '过期时间', '操作'], body);
+  }).catch(fail(c));
+}
+function createInvite() {
+  api('POST', '/api/v1/admin/invites', {
+    max_uses: parseInt(document.getElementById('iv-max').value) || 1,
+    expire_hours: parseInt(document.getElementById('iv-hours').value) || 72,
+    note: document.getElementById('iv-note').value
+  }).then(function(j) {
+    toast('已创建邀请码: ' + j.code);
+    load();
+  }).catch(function(e) { toast(e.message); });
+}
+function delInvite(code) {
+  if (!confirm('确定删除邀请码 ' + code + ' ？')) return;
+  api('DELETE', '/api/v1/admin/invites/' + code).then(function() {
+    toast('已删除邀请码');
+    load();
+  }).catch(function(e) { toast(e.message); });
+}
+
+function loadSettings(c) {
+  api('GET', '/api/v1/admin/settings').then(function(s) {
+    c.innerHTML = '<div class="panel">' +
+      '<label><input type="checkbox" id="st-reg" ' + (s.allow_registration ? 'checked' : '') + '> 允许新用户注册（关闭后已有用户仍可添加新设备）</label>' +
+      '<label>历史消息留存（天）</label>' +
+      '<input type="number" id="st-ret" min="1" max="3650" value="' + s.retention_days + '" style="width:120px">' +
+      '<div style="margin-top:14px"><button class="btn" onclick="saveSettings()">保存配置</button></div>' +
+      '</div>';
+  }).catch(fail(c));
+}
+function saveSettings() {
+  api('PUT', '/api/v1/admin/settings', {
+    allow_registration: document.getElementById('st-reg').checked,
+    retention_days: parseInt(document.getElementById('st-ret').value) || 7
+  }).then(function() {
+    toast('配置已保存');
+  }).catch(function(e) { toast(e.message); });
+}
+
+renderNav();
+load();
+</script>
+</body>
+</html>

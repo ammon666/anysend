@@ -1,3 +1,4 @@
+mod admin;
 mod auth;
 mod blobs;
 mod config;
@@ -122,6 +123,8 @@ async fn main() {
         .route("/api/v1/webhooks/{webhook_id}", post(webhook::receive_webhook))
         // WebSocket 实时通道
         .route("/ws", get(ws::ws_handler))
+        // 管理后台（/admin 页面 + 管理 API）
+        .merge(admin::router())
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
@@ -262,6 +265,10 @@ async fn register_device(
         {
             Some(u) => u,
             None => {
+                // 管理后台可关闭新用户注册（已有用户添加新设备不受影响）
+                if admin::registration_closed(&conn) {
+                    return Err(api_err(StatusCode::FORBIDDEN, "服务器已关闭新用户注册"));
+                }
                 // 小规模实例限制：默认最多 50 人
                 let user_count: i64 = conn
                     .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
@@ -482,7 +489,12 @@ async fn send_message(
             .db
             .lock()
             .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
-        db::store_offline_message(&conn, &req.to_device_id, &env, state.config.expire_secs)
+        db::store_offline_message(
+                    &conn,
+                    &req.to_device_id,
+                    &env,
+                    admin::effective_retention_secs(&conn, &state.config),
+                )
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
         conn.query_row(

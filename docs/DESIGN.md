@@ -219,3 +219,31 @@ Content-Type: application/json
   - **群管理**：服务端新增 `PATCH/DELETE /api/v1/groups/{group_id}`、`POST/DELETE /api/v1/groups/{group_id}/members/{user_id}`、`POST /api/v1/groups/{group_id}/leave`（仅群主 `created_by` 可改名、增删成员、解散，群主不能退群）；客户端新增建群、改名、成员增删、退出与解散。
   - **系统集成**：Windows 托盘常驻（最小化到托盘、托盘右键菜单、关闭到托盘）、原生 Toast 通知、开机自启（写当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Anysend` 项）；Android 前台保活服务（`flutter_foreground_task`，类型 `remoteMessaging`）、本地通知（`flutter_local_notifications`，含通知权限）、分享菜单接收（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`，`*/*`，文本与文件）。`android/app/build.gradle.kts` 开启 core library desugaring 与 multidex。
   - **体验增强**：消息搜索、图片/视频缩略图（`fc_native_video_thumbnail`）、系统打开附件（`open_filex`）、桌面端拖拽发送（`desktop_drop`）。
+---
+
+## 10. 管理后台（`/admin`）
+
+Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代后的 `https://hub.example.com/admin`），使用与 Hub 相同的 `ANYSEND_ADMIN_TOKEN` 登录（Bearer 鉴权，token 只保存在浏览器 localStorage，不落库）。
+
+### 10.1 管理 API 一览
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/admin` | 管理页面（内嵌单页 HTML，无外部依赖） |
+| GET | `/api/v1/admin/stats` | 用户/设备/群组/离线消息/文件数与磁盘占用/邀请码/Webhook 统计 |
+| GET | `/api/v1/admin/users` | 用户列表（含设备数、消息数） |
+| DELETE | `/api/v1/admin/users/{user_id}` | 删除用户（级联删除其设备、离线消息与文件） |
+| GET | `/api/v1/admin/devices` | 设备列表（含待投递消息数、禁用状态） |
+| PATCH | `/api/v1/admin/devices/{device_id}` | 禁用/启用设备（body: `{"disabled": true}`；禁用后该设备所有 API 与 WebSocket 均返回 401，需后台重新启用） |
+| DELETE | `/api/v1/admin/devices/{device_id}` | 删除设备（连带其离线消息与文件） |
+| GET | `/api/v1/admin/messages` | 离线消息列表，可按 `device_id` / `user_id` 过滤，`limit` 1~500 |
+| DELETE | `/api/v1/admin/messages` | 删除历史消息，同样支持 `device_id` / `user_id` 过滤（不带参数则清空全部） |
+| DELETE | `/api/v1/admin/invites/{code}` | 删除邀请码 |
+| GET/PUT | `/api/v1/admin/settings` | 运行时配置：`allow_registration`（是否允许新用户注册）、`retention_days`（历史消息留存天数） |
+
+### 10.2 实现要点
+
+- 配置存储在 SQLite 新增的 `settings(key, value)` 表；`retention_days` 优先于环境变量 `EXPIRE_DAYS`，影响 `send_message` 的离线消息过期时间（后台清理循环随之生效）。
+- `devices` 表新增 `disabled` 列（默认 0，幂等迁移）；设备鉴权 SQL 统一加 `AND d.disabled = 0`，禁用即全局失效。
+- 关闭 `allow_registration` 只阻止「创建新用户」，已有用户添加新设备不受影响。
+- 删除用户/设备会同时清理对应的 `offline_blobs` 磁盘文件。

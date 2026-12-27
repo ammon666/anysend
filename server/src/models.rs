@@ -207,3 +207,76 @@ pub struct UpdateGroupRequest {
 pub struct UpdateEndpointRequest {
     pub iroh_endpoint_id: String,
 }
+
+// ============================== 管理后台 ==============================
+
+#[derive(Debug, Serialize)]
+pub struct AdminStats {
+    pub users: i64,
+    pub devices: i64,
+    pub groups: i64,
+    pub offline_messages: i64,
+    pub offline_blobs: i64,
+    pub blob_disk_bytes: i64,
+    pub invites: i64,
+    pub webhooks: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminUserRow {
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+    pub created_at: i64,
+    pub device_count: i64,
+    pub message_count: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminDeviceRow {
+    pub device_id: String,
+    pub user_id: String,
+    pub username: String,
+    pub device_name: String,
+    pub platform: String,
+    pub last_seen_at: i64,
+    pub disabled: bool,
+    pub pending_messages: i64,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct MessageListQuery {
+    pub device_id: Option<String>,
+    pub user_id: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminMessageRow {
+    pub msg_id: String,
+    pub to_device_id: String,
+    pub from_user_id: String,
+    pub to_user_id: Option<String>,
+    pub group_id: Option<String>,
+    pub msg_type: String,
+    pub created_at: i64,
+    pub expire_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateDeviceDisabledRequest {
+    pub disabled: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminSettings {
+    pub allow_registration: bool,
+    pub retention_days: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateSettingsRequest {
+    pub allow_registration: Option<bool>,
+    pub retention_days: Option<i64>,
+}

@@ -241,3 +241,33 @@ curl -X POST "https://hub.example.com/api/v1/webhooks/wh_xxxxxxxxxxxx" \
 - **数据备份**：只需定期备份 `/opt/anysend/data/hub/anysend.db`（离线文件均为短期缓存，默认 7 天过期自动清理）。
 - **磁盘清理**：`anysend-hub` 每 10 分钟自动清理过期离线消息和所有目标设备已 `ACK`（或过期）的离线文件。
 - **Windows 防火墙**：首次运行客户端若弹出防火墙提示，请勾选「**专用网络**」放行，确保局域网 UDP `53318` 发现与直传端口正常工作。
+---
+
+## 九、 管理后台（/admin）
+
+`anysend-hub` 内置管理页面，无需额外部署：
+
+1. 浏览器打开 `http://<VPS_IP>:18080/admin`（或反代域名 `https://hub.example.com/admin`）。
+2. 首次使用在右上角粘贴 `ANYSEND_ADMIN_TOKEN`（即 `.env` 里的 `ANYSEND_ADMIN_TOKEN`，不要修改该变量，改了客户端将无法注册设备）。
+3. 页面顶部标签页可：
+   - **概览**：用户/设备/群组/离线消息/文件占用等统计；
+   - **用户**：列出用户，删除用户（级联删除其设备、离线消息与文件）；
+   - **设备**：列出设备，禁用/启用、删除设备；
+   - **历史消息**：按设备或用户过滤查看、删除离线消息；
+   - **邀请码**：新建/删除邀请码（也可用现有 `/api/v1/admin/invites` API）；
+   - **配置**：开关「允许新用户注册」、修改历史消息留存天数（覆盖 `EXPIRE_DAYS`，立即生效，无需重启）。
+
+所有管理 API 均使用 `Authorization: Bearer <ANYSEND_ADMIN_TOKEN>`，脚本化调用示例：
+
+```bash
+# 查看统计
+curl -s -H "Authorization: Bearer $ANYSEND_ADMIN_TOKEN" http://127.0.0.1:18080/api/v1/admin/stats
+# 禁用设备
+curl -s -X PATCH -H "Authorization: Bearer $ANYSEND_ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"disabled": true}' http://127.0.0.1:18080/api/v1/admin/devices/<device_id>
+# 清空某用户的离线消息
+curl -s -X DELETE -H "Authorization: Bearer $ANYSEND_ADMIN_TOKEN" \
+  "http://127.0.0.1:18080/api/v1/admin/messages?user_id=<user_id>"
+```
+
+升级 hub 镜像后首次访问 `/admin` 会自动完成数据库迁移（新增 `settings` 表与 `devices.disabled` 列），不影响已有数据。

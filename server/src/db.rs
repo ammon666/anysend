@@ -118,6 +118,28 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
         ",
     )?;
 
+    // 管理后台迁移：设备禁用标记 + 运行时配置表（幂等）
+    let has_disabled: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'disabled'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if has_disabled == 0 {
+        conn.execute(
+            "ALTER TABLE devices ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )",
+        [],
+    )?;
+
     ensure_seed_data(&conn, cfg)?;
     Ok(conn)
 }
@@ -264,7 +286,7 @@ pub fn get_device_user_by_token(
                 u.user_id, u.username, u.display_name, u.role, u.ntfy_topic, u.created_at
          FROM devices d
          JOIN users u ON d.user_id = u.user_id
-         WHERE d.token_hash = ?1",
+         WHERE d.token_hash = ?1 AND d.disabled = 0",
         params![hash],
         |r| {
             Ok((
@@ -565,4 +587,22 @@ pub fn update_device_endpoint(
         "UPDATE devices SET iroh_endpoint_id = ?1 WHERE device_id = ?2",
         params![endpoint_id, device_id],
     )
+}
+
+pub fn get_setting(conn: &Connection, key: &str) -> SqlResult<Option<String>> {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        params![key],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> SqlResult<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
 }
