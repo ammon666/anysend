@@ -107,16 +107,61 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       final res = await OpenFilex.open(path);
       if (res.type != ResultType.done && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('无法打开文件: `${res.message}')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('无法打开文件: `${res.message}')));
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('无法打开文件: `$e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('无法打开文件: `$e')));
     }
+  }
+
+  /// 点击图片直接全屏预览。
+  void _openImageViewer(BuildContext context, String path) {
+    showDialog<void>(
+      context: context,
+      useSafeArea: false,
+      barrierColor: Colors.black,
+      builder: (ctx) => Dialog.fullscreen(
+        backgroundColor: Colors.transparent,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                onTap: () => Navigator.of(ctx).pop(),
+                child: InteractiveViewer(
+                  maxScale: 5,
+                  child: Center(
+                    child: Image.file(
+                      File(path),
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text(
+                          '无法加载图片',
+                          style: TextStyle(color: Colors.white70),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            SafeArea(
+              child: Align(
+                alignment: Alignment.topRight,
+                child: IconButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  color: Colors.white,
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   /// 视频首帧缩略图（带缓存，失败时降级为图标）。
@@ -157,39 +202,53 @@ class _ChatScreenState extends State<ChatScreen> {
       return const SizedBox.shrink();
     }
     if (_isImageName(offer.fileName)) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: Image.file(
-          File(localPath),
-          width: 200,
-          height: 140,
-          cacheWidth: 200,
-          fit: BoxFit.cover,
-          errorBuilder: (context, error, stack) =>
-              _buildThumbFallback(Icons.broken_image_outlined),
+      return GestureDetector(
+        onTap: () => _openImageViewer(context, localPath),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.file(
+            File(localPath),
+            width: 200,
+            height: 140,
+            cacheWidth: 200,
+            fit: BoxFit.cover,
+            errorBuilder: (context, error, stack) =>
+                _buildThumbFallback(Icons.broken_image_outlined),
+          ),
         ),
       );
     }
     if (_isVideoName(offer.fileName)) {
-      return FutureBuilder<Uint8List?>(
-        future: _videoThumb(localPath),
-        builder: (ctx, snap) {
-          final bytes = snap.data;
-          if (bytes != null && bytes.isNotEmpty) {
-            return ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  Image.memory(bytes, width: 200, height: 140, fit: BoxFit.cover),
-                  const Icon(Icons.play_circle_fill_rounded,
-                      color: Colors.white, size: 36),
-                ],
-              ),
-            );
-          }
-          return _buildThumbFallback(Icons.video_file_outlined);
-        },
+      return GestureDetector(
+        onTap: () => _openLocal(localPath),
+        child: FutureBuilder<Uint8List?>(
+          future: _videoThumb(localPath),
+          builder: (ctx, snap) {
+            final bytes = snap.data;
+            if (bytes != null && bytes.isNotEmpty) {
+              return ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Image.memory(
+                      bytes,
+                      width: 200,
+                      height: 140,
+                      fit: BoxFit.cover,
+                    ),
+                    const Icon(
+                      Icons.play_circle_fill_rounded,
+                      color: Colors.white,
+                      size: 36,
+                    ),
+                  ],
+                ),
+              );
+            }
+            return _buildThumbFallback(Icons.video_file_outlined);
+          },
+        ),
       );
     }
     return const SizedBox.shrink();
@@ -244,8 +303,9 @@ class _ChatScreenState extends State<ChatScreen> {
           }
           final isOwner = group.createdBy == c.session?.userId;
           final members = group.memberUserIds;
-          final candidates =
-              c.directory.where((u) => !members.contains(u.userId)).toList();
+          final candidates = c.directory
+              .where((u) => !members.contains(u.userId))
+              .toList();
           return SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
@@ -280,7 +340,10 @@ class _ChatScreenState extends State<ChatScreen> {
                           const Text('拉人进群：', style: TextStyle(fontSize: 12)),
                           ...candidates.map(
                             (u) => ActionChip(
-                              avatar: const Icon(Icons.person_add_alt_1, size: 16),
+                              avatar: const Icon(
+                                Icons.person_add_alt_1,
+                                size: 16,
+                              ),
                               label: Text(u.displayName),
                               onPressed: () => _runGroupAction(
                                 () => c.addGroupMember(group.groupId, u.userId),
@@ -311,9 +374,14 @@ class _ChatScreenState extends State<ChatScreen> {
                               trailing: isOwner && uid != group.createdBy
                                   ? IconButton(
                                       tooltip: '移出群聊',
-                                      icon: const Icon(Icons.person_remove_outlined),
+                                      icon: const Icon(
+                                        Icons.person_remove_outlined,
+                                      ),
                                       onPressed: () => _runGroupAction(
-                                        () => c.removeGroupMember(group.groupId, uid),
+                                        () => c.removeGroupMember(
+                                          group.groupId,
+                                          uid,
+                                        ),
                                         okText: '已移出 `${_nameOf(uid)}',
                                       ),
                                     )
@@ -326,7 +394,9 @@ class _ChatScreenState extends State<ChatScreen> {
                   const Divider(),
                   if (isOwner)
                     OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.red,
+                      ),
                       onPressed: () => _confirmDeleteGroup(sheetCtx, group),
                       icon: const Icon(Icons.delete_forever_outlined),
                       label: const Text('解散群聊'),
@@ -381,7 +451,10 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Future<void> _confirmDeleteGroup(BuildContext sheetCtx, GroupInfo group) async {
+  Future<void> _confirmDeleteGroup(
+    BuildContext sheetCtx,
+    GroupInfo group,
+  ) async {
     final c = widget.controller;
     final ok = await showDialog<bool>(
       context: sheetCtx,
@@ -414,7 +487,10 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _confirmLeaveGroup(BuildContext sheetCtx, GroupInfo group) async {
+  Future<void> _confirmLeaveGroup(
+    BuildContext sheetCtx,
+    GroupInfo group,
+  ) async {
     final c = widget.controller;
     final ok = await showDialog<bool>(
       context: sheetCtx,
@@ -445,6 +521,7 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     }
   }
+
   @override
   void dispose() {
     _inputCtrl.dispose();
@@ -456,7 +533,8 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final hasLan = widget.targetUserId != null &&
+    final hasLan =
+        widget.targetUserId != null &&
         widget.controller.hasFreshLanPeerForUser(widget.targetUserId!);
 
     return ListenableBuilder(
@@ -473,12 +551,10 @@ class _ChatScreenState extends State<ChatScreen> {
                 Text(widget.title),
                 if (!widget.isWebhook)
                   Text(
-                    hasLan
-                        ? '已发现局域网直连 · 端到端加密'
-                        : '跨网/离线自动端到端加密投递',
+                    hasLan ? '已发现局域网直连 · 端到端加密' : '跨网/离线自动端到端加密投递',
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: hasLan ? Colors.teal : cs.onSurfaceVariant,
-                        ),
+                      color: hasLan ? Colors.teal : cs.onSurfaceVariant,
+                    ),
                   ),
               ],
             ),
@@ -524,8 +600,8 @@ class _ChatScreenState extends State<ChatScreen> {
                           _query.trim().isNotEmpty
                               ? '没有匹配「`${_query.trim()}」的消息'
                               : widget.isWebhook
-                                  ? '还没有收到 Webhook 通知'
-                                  : '发送消息或文件，支持局域网极速直传和离线发送',
+                              ? '还没有收到 Webhook 通知'
+                              : '发送消息或文件，支持局域网极速直传和离线发送',
                           style: TextStyle(color: cs.onSurfaceVariant),
                         ),
                       )
@@ -558,7 +634,8 @@ class _ChatScreenState extends State<ChatScreen> {
                                   width: 18,
                                   height: 18,
                                   child: CircularProgressIndicator(
-                                      strokeWidth: 2),
+                                    strokeWidth: 2,
+                                  ),
                                 )
                               : const Icon(Icons.attach_file_rounded),
                           onPressed: _sendingFile ? null : _pickAndSendFile,
@@ -600,8 +677,9 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget _buildBubble(BuildContext context, ChatMessage m) {
     final cs = Theme.of(context).colorScheme;
     final align = m.isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start;
-    final bubbleColor =
-        m.isMine ? cs.primaryContainer : cs.surfaceContainerHigh;
+    final bubbleColor = m.isMine
+        ? cs.primaryContainer
+        : cs.surfaceContainerHigh;
     final textColor = m.isMine ? cs.onPrimaryContainer : cs.onSurface;
 
     final badgeColor = switch (m.mode) {
@@ -622,9 +700,8 @@ class _ChatScreenState extends State<ChatScreen> {
               padding: const EdgeInsets.only(left: 4, bottom: 2),
               child: Text(
                 m.fromDisplayName,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: cs.onSurfaceVariant,
-                    ),
+                style: Theme.of(context).textTheme.labelSmall
+                    ?.copyWith(color: cs.onSurfaceVariant),
               ),
             ),
           ConstrainedBox(
@@ -652,16 +729,13 @@ class _ChatScreenState extends State<ChatScreen> {
                 style: TextStyle(fontSize: 10, color: badgeColor),
               ),
               const SizedBox(width: 6),
-              Text(
-                switch (m.status) {
-                  'sending' => '发送中…',
-                  'queued_offline' => '已暂存离线',
-                  'failed' => '发送失败',
-                  'sent' => '已送达',
-                  _ => '',
-                },
-                style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
-              ),
+              Text(switch (m.status) {
+                'sending' => '发送中…',
+                'queued_offline' => '已暂存离线',
+                'failed' => '发送失败',
+                'sent' => '已送达',
+                _ => '',
+              }, style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant)),
             ],
           ),
         ],
@@ -672,7 +746,8 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget _buildFileCard(BuildContext context, ChatMessage m, Color textColor) {
     final offer = m.fileOffer!;
     final downloaded = offer.localPath != null && offer.localPath!.isNotEmpty;
-    final hasPreview = downloaded &&
+    final hasPreview =
+        downloaded &&
         (_isImageName(offer.fileName) || _isVideoName(offer.fileName));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -711,7 +786,9 @@ class _ChatScreenState extends State<ChatScreen> {
           ],
         ),
         const SizedBox(height: 6),
-        if (downloaded) ...[
+        if (downloaded &&
+            !_isImageName(offer.fileName) &&
+            !_isVideoName(offer.fileName)) ...[
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -730,20 +807,18 @@ class _ChatScreenState extends State<ChatScreen> {
               color: textColor.withValues(alpha: 0.8),
             ),
           ),
-        ] else if (offer.blobId != null)
+        ] else if (!downloaded && offer.blobId != null)
           TextButton.icon(
             onPressed: () async {
               final messenger = ScaffoldMessenger.of(context);
               try {
-                final path =
-                    await widget.controller.downloadAndDecryptOfflineFile(m);
+                final path = await widget.controller
+                    .downloadAndDecryptOfflineFile(m);
                 messenger.showSnackBar(
                   SnackBar(content: Text('文件已解密保存至: `$path')),
                 );
               } catch (e) {
-                messenger.showSnackBar(
-                  SnackBar(content: Text('下载失败: `$e')),
-                );
+                messenger.showSnackBar(SnackBar(content: Text('下载失败: `$e')));
               }
             },
             icon: const Icon(Icons.download_rounded, size: 16),
