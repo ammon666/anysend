@@ -18,7 +18,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: server
-      - run: cargo check --locked || cargo check
+      # server/Cargo.lock 未入库，不用 --locked
+      - run: cargo check
 
   client-check:
     name: Client (Flutter) Analyze & Test
@@ -31,6 +32,12 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+      # window_manager / tray_manager 依赖 nativeapi -> cnativeapi（带原生构建钩子），
+      # flutter test 会为其编译 C++ 原生库，需要 GTK3 / X11 / Xi 的开发包
+      - name: Install Linux desktop build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgtk-3-dev libx11-dev libxi-dev
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
