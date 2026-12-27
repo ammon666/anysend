@@ -513,8 +513,9 @@ pub fn set_group_members(
 
     let existing: Vec<String> = {
         let mut stmt = conn.prepare("SELECT user_id FROM group_members WHERE group_id = ?1")?;
-        stmt.query_map(params![group_id], |r| r.get(0))?
-            .collect::<SqlResult<Vec<_>>>()?
+        let rows = stmt.query_map(params![group_id], |r| r.get(0))?;
+        let collected = rows.collect::<SqlResult<Vec<String>>>()?;
+        collected
     };
     for uid in existing.iter().filter(|u| !desired.contains(u)) {
         conn.execute(
@@ -529,9 +530,9 @@ pub fn set_group_members(
         )?;
     }
     let mut mstmt = conn.prepare("SELECT user_id FROM group_members WHERE group_id = ?1 ORDER BY rowid")?;
-    mstmt
-        .query_map(params![group_id], |r| r.get(0))?
-        .collect::<SqlResult<Vec<_>>>()
+    let rows = mstmt.query_map(params![group_id], |r| r.get(0))?;
+    let members = rows.collect::<SqlResult<Vec<String>>>()?;
+    Ok(members)
 }
 
 pub fn add_group_member(conn: &Connection, group_id: &str, user_id: &str) -> SqlResult<usize> {
