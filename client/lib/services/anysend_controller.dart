@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
+
 import '../models/app_models.dart';
 import 'api_service.dart';
 import 'crypto_service.dart';
@@ -28,11 +30,15 @@ class AnysendController extends ChangeNotifier {
 
   /// 待回执的 P2P 文本发送（key = msgId|peerEndpointId）。
   final Map<String, _OutboundEnvelope> _p2pAttempts = {};
+
   /// 仍在等进行中的 P2P 回执的文本消息聚合状态。
   final Map<String, _TextSendState> _textStates = {};
 
   ClientSession? session;
   bool loading = true;
+
+  /// 联系人/群组目录是否已加载（用于分享唤起时等待目录就绪）
+  bool directoryLoaded = false;
   bool wsConnected = false;
   List<DirectoryUser> directory = [];
   List<GroupInfo> groups = [];
@@ -40,6 +46,7 @@ class AnysendController extends ChangeNotifier {
   final Set<String> _msgIds = {};
   List<WebhookEndpoint> webhooks = [];
   final List<String> pendingExternalFiles = [];
+  String pendingExternalText = '';
   String? lastBannerNotice;
 
   Future<void> init({List<String> initialFilePaths = const []}) async {
@@ -61,6 +68,7 @@ class AnysendController extends ChangeNotifier {
     }
 
     shell.onIncomingFiles = enqueueExternalFiles;
+    shell.onIncomingText = enqueueExternalText;
     try {
       await shell.init();
     } catch (e) {
@@ -85,6 +93,20 @@ class AnysendController extends ChangeNotifier {
     return copy;
   }
 
+  void enqueueExternalText(String text) {
+    final t = text.trim();
+    if (t.isEmpty) return;
+    pendingExternalText = t;
+    notifyListeners();
+  }
+
+  String? takePendingExternalText() {
+    final t = pendingExternalText;
+    if (t.isEmpty) return null;
+    pendingExternalText = '';
+    return t;
+  }
+
   Future<void> registerAndLogin({
     required String serverUrl,
     required String inviteCode,
@@ -96,8 +118,8 @@ class AnysendController extends ChangeNotifier {
     final platform = Platform.isAndroid
         ? 'android'
         : Platform.isWindows
-            ? 'windows'
-            : Platform.operatingSystem;
+        ? 'windows'
+        : Platform.operatingSystem;
     final deviceId = 'dev_${_uuid.v4().replaceAll('-', '').substring(0, 12)}';
 
     final res = await api.registerDevice(
@@ -148,6 +170,7 @@ class AnysendController extends ChangeNotifier {
     groups = [];
     webhooks = [];
     wsConnected = false;
+    directoryLoaded = false;
     notifyListeners();
   }
 
@@ -180,11 +203,7 @@ class AnysendController extends ChangeNotifier {
 
     lan.onPeersChanged = () => notifyListeners();
     lan.onDirectMessage = (data) {
-      _handleIncomingEnvelope(
-        data,
-        mode: TransportMode.lan,
-        shouldAck: false,
-      );
+      _handleIncomingEnvelope(data, mode: TransportMode.lan, shouldAck: false);
     };
     lan.onDirectFileReceived = (fileName, savedPath, meta) {
       final msgId = meta['x-anysend-msgid'] ?? _uuid.v4();
@@ -221,11 +240,7 @@ class AnysendController extends ChangeNotifier {
     await lan.start(s);
 
     p2p.onEnvelope = (env) {
-      _handleIncomingEnvelope(
-        env,
-        mode: TransportMode.p2p,
-        shouldAck: false,
-      );
+      _handleIncomingEnvelope(env, mode: TransportMode.p2p, shouldAck: false);
     };
     p2p.onSendResult = _handleP2pSendResult;
     await _startP2p(s);
@@ -341,7 +356,11 @@ class AnysendController extends ChangeNotifier {
     } else if (state.anyP2p) {
       _updateMessageStatus(msgId, status: 'sent', mode: TransportMode.p2p);
     } else if (state.anyOnlineHub) {
-      _updateMessageStatus(msgId, status: 'sent', mode: TransportMode.onlineHub);
+      _updateMessageStatus(
+        msgId,
+        status: 'sent',
+        mode: TransportMode.onlineHub,
+      );
     } else if (state.anyOffline) {
       _updateMessageStatus(
         msgId,
@@ -400,12 +419,14 @@ class AnysendController extends ChangeNotifier {
     await api.leaveGroup(s, groupId);
     await refreshDirectory();
   }
+
   Future<void> refreshDirectory() async {
     final s = session;
     if (s == null) return;
     try {
       directory = await api.fetchDirectory(s);
       groups = await api.fetchGroups(s);
+      directoryLoaded = true;
       notifyListeners();
     } catch (_) {}
   }
@@ -462,7 +483,8 @@ class AnysendController extends ChangeNotifier {
     final fromDeviceId = env['from_device_id'] as String? ?? '';
     final fromDisplayName = env['from_display_name'] as String? ?? 'Unknown';
     final groupId = env['group_id'] as String?;
-    final createdAt = (env['created_at'] as num?)?.toInt() ??
+    final createdAt =
+        (env['created_at'] as num?)?.toInt() ??
         (DateTime.now().millisecondsSinceEpoch ~/ 1000);
 
     String plaintext;
@@ -536,10 +558,12 @@ class AnysendController extends ChangeNotifier {
     storage.saveMessages(messages);
     if (!msg.isMine) {
       lastBannerNotice = '${msg.fromDisplayName}: ${msg.text}';
-      unawaited(shell.showIncomingNotification(
-        title: msg.fromDisplayName,
-        body: msg.text,
-      ));
+      unawaited(
+        shell.showIncomingNotification(
+          title: msg.fromDisplayName,
+          body: msg.text,
+        ),
+      );
     }
     notifyListeners();
   }
@@ -778,7 +802,10 @@ class AnysendController extends ChangeNotifier {
       try {
         // 只需加密并上传 1 份密文到 Hub（引用计数 = hubTargets.length）
         final fileKey = crypto.generateFileKeyBase64();
-        final encryptedBytes = await crypto.encryptFileBytes(plainBytes, fileKey);
+        final encryptedBytes = await crypto.encryptFileBytes(
+          plainBytes,
+          fileKey,
+        );
         final blobId = await api.uploadEncryptedBlob(
           s,
           encryptedBytes: encryptedBytes,
@@ -853,12 +880,18 @@ class AnysendController extends ChangeNotifier {
   Future<String> downloadAndDecryptOfflineFile(ChatMessage msg) async {
     final s = session;
     final offer = msg.fileOffer;
-    if (s == null || offer == null || offer.blobId == null || offer.fileKeyBase64 == null) {
+    if (s == null ||
+        offer == null ||
+        offer.blobId == null ||
+        offer.fileKeyBase64 == null) {
       throw Exception('缺少离线文件下载信息');
     }
 
     final encBytes = await api.downloadEncryptedBlob(s, offer.blobId!);
-    final plainBytes = await crypto.decryptFileBytes(encBytes, offer.fileKeyBase64!);
+    final plainBytes = await crypto.decryptFileBytes(
+      encBytes,
+      offer.fileKeyBase64!,
+    );
 
     final dir = await getApplicationDocumentsDirectory();
     final saveDir = Directory(p.join(dir.path, 'Anysend'));

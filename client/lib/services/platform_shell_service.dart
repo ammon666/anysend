@@ -39,7 +39,8 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   PlatformShellService._();
   static final PlatformShellService instance = PlatformShellService._();
 
-  static const String _runKey = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
+  static const String _runKey =
+      r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
   static const String _runValue = 'Anysend';
   static const String _kMinimizeToTray = 'shell_minimize_to_tray';
   static const String _kDesktopToast = 'shell_desktop_toast';
@@ -48,6 +49,9 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
 
   /// 外部文件（拖拽/分享/资源管理器打开）进来时的回调，由 controller 接管入队发送。
   void Function(List<String> paths)? onIncomingFiles;
+
+  /// 外部文本（如浏览器分享网址）进来时的回调，由 controller 接管入队发送。
+  void Function(String text)? onIncomingText;
 
   bool _initialized = false;
   bool _quitting = false;
@@ -112,10 +116,14 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
       tray.trayManager.addListener(this);
       await tray.trayManager.setIcon('assets/tray_icon.ico');
       await tray.trayManager.setToolTip('Anysend');
-      await tray.trayManager.setContextMenu(tray.Menu(items: [
-        tray.MenuItem(key: 'show', label: '显示主窗口'),
-        tray.MenuItem(key: 'exit', label: '退出 Anysend'),
-      ]));
+      await tray.trayManager.setContextMenu(
+        tray.Menu(
+          items: [
+            tray.MenuItem(key: 'show', label: '显示主窗口'),
+            tray.MenuItem(key: 'exit', label: '退出 Anysend'),
+          ],
+        ),
+      );
       _trayReady = true;
     } catch (e) {
       debugPrint('tray init failed: $e');
@@ -198,8 +206,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   Future<bool> isAutoStartEnabled() async {
     if (!_isDesktopWindows) return false;
     try {
-      final r = await Process.run(
-          'reg', ['query', _runKey, '/v', _runValue]);
+      final r = await Process.run('reg', ['query', _runKey, '/v', _runValue]);
       autoStartEnabled = r.exitCode == 0;
       return autoStartEnabled;
     } catch (_) {
@@ -224,7 +231,13 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
           '/f',
         ]);
       } else {
-        r = await Process.run('reg', ['delete', _runKey, '/v', _runValue, '/f']);
+        r = await Process.run('reg', [
+          'delete',
+          _runKey,
+          '/v',
+          _runValue,
+          '/f',
+        ]);
       }
       if (r.exitCode == 0 || !value) {
         autoStartEnabled = value;
@@ -249,7 +262,8 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
       );
       await _localNotifications
           .resolvePlatformSpecificImplementation<
-              AndroidFlutterLocalNotificationsPlugin>()
+            AndroidFlutterLocalNotificationsPlugin
+          >()
           ?.requestNotificationsPermission();
       _androidNotificationsReady = true;
     } catch (e) {
@@ -295,9 +309,10 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     try {
       final initial = await ReceiveSharingIntent.instance.getInitialMedia();
       _handleShared(initial);
-      _shareSub = ReceiveSharingIntent.instance
-          .getMediaStream()
-          .listen(_handleShared, onError: (_) {});
+      _shareSub = ReceiveSharingIntent.instance.getMediaStream().listen(
+        _handleShared,
+        onError: (_) {},
+      );
     } catch (e) {
       debugPrint('share intent init failed: $e');
     }
@@ -307,7 +322,12 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     if (items.isEmpty) return;
     final paths = <String>[];
     for (final it in items) {
-      if (it.type == SharedMediaType.text) continue;
+      if (it.type == SharedMediaType.text) {
+        // 浏览器/应用分享的纯文本（如网址）：交给文本发送流程
+        final text = it.path.trim();
+        if (text.isNotEmpty) onIncomingText?.call(text);
+        continue;
+      }
       try {
         if (File(it.path).existsSync()) paths.add(it.path);
       } catch (_) {}

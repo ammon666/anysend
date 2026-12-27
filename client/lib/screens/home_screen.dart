@@ -1,6 +1,7 @@
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
+
 import '../models/app_models.dart';
 import '../services/anysend_controller.dart';
 import 'chat_screen.dart';
@@ -37,18 +38,38 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _checkPendingFiles() async {
     final c = widget.controller;
-    if (!mounted || _pickerOpen || c.pendingExternalFiles.isEmpty) return;
+    if (!mounted || _pickerOpen) return;
+    if (c.pendingExternalFiles.isEmpty &&
+        c.pendingExternalText.trim().isEmpty) {
+      return;
+    }
+    if (c.session == null) {
+      // 未绑定账号：丢弃本次分享并提示
+      c.takePendingExternalFiles();
+      c.takePendingExternalText();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先完成账号绑定，再使用「分享到 Anysend」')),
+      );
+      return;
+    }
+    // 等待联系人目录加载完成，避免分享唤起时选择列表为空
+    if (c.loading || !c.directoryLoaded) return;
     _pickerOpen = true;
     final files = c.takePendingExternalFiles();
+    final text = c.takePendingExternalText();
     try {
-      await _showSendTargetDialog(files);
+      await _showSendTargetDialog(filePaths: files, text: text);
     } finally {
       _pickerOpen = false;
     }
   }
 
-  Future<void> _showSendTargetDialog(List<String> filePaths) async {
+  Future<void> _showSendTargetDialog({
+    required List<String> filePaths,
+    String? text,
+  }) async {
     final c = widget.controller;
+    final hasText = text != null && text.trim().isNotEmpty;
     final names = filePaths.map((e) => p.basename(e)).join('、');
     await showDialog<void>(
       context: context,
@@ -60,76 +81,105 @@ class _HomeScreenState extends State<HomeScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                '待发送文件：$names',
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
+              if (filePaths.isNotEmpty)
+                Text(
+                  '待发送文件：$names',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              if (hasText) ...[
+                const SizedBox(height: 8),
+                const Text('待发送内容：'),
+                Text(text, maxLines: 4, overflow: TextOverflow.ellipsis),
+              ],
               const SizedBox(height: 12),
               const Text('选择接收联系人或群聊：'),
               const SizedBox(height: 8),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 280),
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    ...c.groups.map(
-                      (g) => ListTile(
-                        leading: const Icon(Icons.groups_rounded),
-                        title: Text(g.name),
-                        subtitle: Text('群聊 · ${g.memberUserIds.length} 人'),
-                        onTap: () async {
-                          Navigator.pop(ctx);
-                          for (final fp in filePaths) {
-                            await c.sendFile(
-                              conversationId: g.groupId,
-                              filePath: fp,
-                              fileName: p.basename(fp),
-                              groupId: g.groupId,
-                            );
-                          }
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('已发送到群聊「${g.name}」')),
-                            );
-                          }
-                        },
-                      ),
-                    ),
-                    ...c.directory.map(
-                      (u) => ListTile(
-                        leading: const Icon(Icons.person_outline),
-                        title: Text(
-                          u.userId == c.session?.userId
-                              ? '${u.displayName} (我的其他设备)'
-                              : u.displayName,
-                        ),
-                        subtitle: Text(
-                          c.hasFreshLanPeerForUser(u.userId)
-                              ? '局域网直连'
-                              : (u.online ? '在线' : '离线暂存'),
-                        ),
-                        onTap: () async {
-                          Navigator.pop(ctx);
-                          for (final fp in filePaths) {
-                            await c.sendFile(
-                              conversationId: u.userId,
-                              filePath: fp,
-                              fileName: p.basename(fp),
-                              targetUserId: u.userId,
-                            );
-                          }
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('已发送给 ${u.displayName}'),
+                child: (c.groups.isEmpty && c.directory.isEmpty)
+                    ? const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: Text('暂无可用联系人或群聊，可下拉刷新后重试'),
+                      )
+                    : ListView(
+                        shrinkWrap: true,
+                        children: [
+                          ...c.groups.map(
+                            (g) => ListTile(
+                              leading: const Icon(Icons.groups_rounded),
+                              title: Text(g.name),
+                              subtitle: Text(
+                                '群聊 · ${g.memberUserIds.length} 人',
                               ),
-                            );
-                          }
-                        },
+                              onTap: () async {
+                                Navigator.pop(ctx);
+                                for (final fp in filePaths) {
+                                  await c.sendFile(
+                                    conversationId: g.groupId,
+                                    filePath: fp,
+                                    fileName: p.basename(fp),
+                                    groupId: g.groupId,
+                                  );
+                                }
+                                if (hasText) {
+                                  await c.sendTextMessage(
+                                    conversationId: g.groupId,
+                                    text: text,
+                                    groupId: g.groupId,
+                                  );
+                                }
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('已发送到群聊「${g.name}」'),
+                                    ),
+                                  );
+                                }
+                              },
+                            ),
+                          ),
+                          ...c.directory.map(
+                            (u) => ListTile(
+                              leading: const Icon(Icons.person_outline),
+                              title: Text(
+                                u.userId == c.session?.userId
+                                    ? '${u.displayName} (我的其他设备)'
+                                    : u.displayName,
+                              ),
+                              subtitle: Text(
+                                c.hasFreshLanPeerForUser(u.userId)
+                                    ? '局域网直连'
+                                    : (u.online ? '在线' : '离线暂存'),
+                              ),
+                              onTap: () async {
+                                Navigator.pop(ctx);
+                                for (final fp in filePaths) {
+                                  await c.sendFile(
+                                    conversationId: u.userId,
+                                    filePath: fp,
+                                    fileName: p.basename(fp),
+                                    targetUserId: u.userId,
+                                  );
+                                }
+                                if (hasText) {
+                                  await c.sendTextMessage(
+                                    conversationId: u.userId,
+                                    text: text,
+                                    targetUserId: u.userId,
+                                  );
+                                }
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('已发送给 ${u.displayName}'),
+                                    ),
+                                  );
+                                }
+                              },
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
-                ),
               ),
             ],
           ),
@@ -143,6 +193,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+
   Future<void> _showCreateGroupDialog() async {
     final c = widget.controller;
     final nameCtrl = TextEditingController();
@@ -206,9 +257,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   if (ctx.mounted) Navigator.pop(ctx);
                 } catch (e) {
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('建群失败: `$e')),
-                    );
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: Text('建群失败: `$e')));
                   }
                 }
               },
@@ -258,9 +308,8 @@ class _HomeScreenState extends State<HomeScreen> {
               '${s.displayName} · ${s.deviceName} · '
               '${c.wsConnected ? "Hub 在线" : "Hub 重连中"} · '
               '局域网发现 ${c.lan.peers.values.where((p) => p.isFresh).length} 台',
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: c.wsConnected ? Colors.green : cs.error,
-                  ),
+              style: Theme.of(context).textTheme.labelSmall
+                  ?.copyWith(color: c.wsConnected ? Colors.green : cs.error),
             ),
           ],
         ),
@@ -306,168 +355,179 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Stack(
           children: [
             RefreshIndicator(
-        onRefresh: () async {
-          await c.refreshDirectory();
-          await c.syncPendingMessages();
-        },
-        child: ListView(
-          padding: const EdgeInsets.only(bottom: 96),
-          children: [
-            // Webhook 通知收件箱
-            ListTile(
-              leading: CircleAvatar(
-                backgroundColor: cs.tertiaryContainer,
-                child: Icon(Icons.webhook_rounded, color: cs.onTertiaryContainer),
-              ),
-              title: const Text('Webhook 通知收件箱'),
-              subtitle: Text(
-                webhookCount == 0 ? '暂无外部告警或通知' : '共 $webhookCount 条记录',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _openChat(
-                title: 'Webhook 通知',
-                conversationId: 'webhook',
-                isWebhook: true,
-              ),
-            ),
-            const Divider(height: 1),
-
-            // 群聊列表
-            if (c.groups.isNotEmpty) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
-                child: Text(
-                  '群聊 (${c.groups.length})',
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        color: cs.onSurfaceVariant,
+              onRefresh: () async {
+                await c.refreshDirectory();
+                await c.syncPendingMessages();
+              },
+              child: ListView(
+                padding: const EdgeInsets.only(bottom: 96),
+                children: [
+                  // Webhook 通知收件箱
+                  ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor: cs.tertiaryContainer,
+                      child: Icon(
+                        Icons.webhook_rounded,
+                        color: cs.onTertiaryContainer,
                       ),
-                ),
-              ),
-              ...c.groups.map((g) {
-                final lastMsg = c.messagesFor(g.groupId).lastOrNull;
-                return ListTile(
-                  leading: CircleAvatar(
-                    backgroundColor: cs.secondaryContainer,
-                    child: Icon(Icons.groups_rounded,
-                        color: cs.onSecondaryContainer),
-                  ),
-                  title: Text(g.name),
-                  subtitle: Text(
-                    lastMsg != null
-                        ? '${lastMsg.fromDisplayName}: ${lastMsg.text}'
-                        : '${g.memberUserIds.length} 名成员',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _openChat(
-                    title: g.name,
-                    conversationId: g.groupId,
-                    groupId: g.groupId,
-                  ),
-                );
-              }),
-              const Divider(height: 1),
-            ],
-
-            // 用户与设备列表
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
-              child: Text(
-                '联系人与我的其他设备 (${c.directory.length})',
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                      color: cs.onSurfaceVariant,
                     ),
-              ),
-            ),
-            if (c.directory.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(32),
-                child: Center(child: Text('暂无联系人，下拉刷新')),
-              ),
-            ...c.directory.map((DirectoryUser u) {
-              final hasLan = c.hasFreshLanPeerForUser(u.userId);
-              final isSelf = u.userId == s.userId;
-              final statusText = hasLan
-                  ? '局域网直连'
-                  : u.online
-                      ? '在线'
-                      : '离线(支持离线发)';
-              final statusColor = hasLan
-                  ? Colors.teal
-                  : u.online
-                      ? Colors.green
-                      : Colors.grey;
-              final lastMsg = c.messagesFor(u.userId).lastOrNull;
+                    title: const Text('Webhook 通知收件箱'),
+                    subtitle: Text(
+                      webhookCount == 0 ? '暂无外部告警或通知' : '共 $webhookCount 条记录',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _openChat(
+                      title: 'Webhook 通知',
+                      conversationId: 'webhook',
+                      isWebhook: true,
+                    ),
+                  ),
+                  const Divider(height: 1),
 
-              return ListTile(
-                leading: Stack(
-                  children: [
-                    CircleAvatar(
+                  // 群聊列表
+                  if (c.groups.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
                       child: Text(
-                        u.displayName.isNotEmpty
-                            ? u.displayName.characters.first
-                            : '?',
+                        '群聊 (${c.groups.length})',
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(color: cs.onSurfaceVariant),
                       ),
                     ),
-                    Positioned(
-                      right: 0,
-                      bottom: 0,
-                      child: Container(
-                        width: 12,
-                        height: 12,
-                        decoration: BoxDecoration(
-                          color: statusColor,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: Theme.of(context).scaffoldBackgroundColor,
-                            width: 2,
+                    ...c.groups.map((g) {
+                      final lastMsg = c.messagesFor(g.groupId).lastOrNull;
+                      return ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: cs.secondaryContainer,
+                          child: Icon(
+                            Icons.groups_rounded,
+                            color: cs.onSecondaryContainer,
                           ),
                         ),
-                      ),
-                    ),
+                        title: Text(g.name),
+                        subtitle: Text(
+                          lastMsg != null
+                              ? '${lastMsg.fromDisplayName}: ${lastMsg.text}'
+                              : '${g.memberUserIds.length} 名成员',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _openChat(
+                          title: g.name,
+                          conversationId: g.groupId,
+                          groupId: g.groupId,
+                        ),
+                      );
+                    }),
+                    const Divider(height: 1),
                   ],
-                ),
-                title: Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        isSelf ? '${u.displayName} (我的多设备)' : u.displayName,
+
+                  // 用户与设备列表
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+                    child: Text(
+                      '联系人与我的其他设备 (${c.directory.length})',
+                      style: Theme.of(context).textTheme.labelMedium
+                          ?.copyWith(color: cs.onSurfaceVariant),
+                    ),
+                  ),
+                  if (c.directory.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.all(32),
+                      child: Center(child: Text('暂无联系人，下拉刷新')),
+                    ),
+                  ...c.directory.map((DirectoryUser u) {
+                    final hasLan = c.hasFreshLanPeerForUser(u.userId);
+                    final isSelf = u.userId == s.userId;
+                    final statusText = hasLan
+                        ? '局域网直连'
+                        : u.online
+                        ? '在线'
+                        : '离线(支持离线发)';
+                    final statusColor = hasLan
+                        ? Colors.teal
+                        : u.online
+                        ? Colors.green
+                        : Colors.grey;
+                    final lastMsg = c.messagesFor(u.userId).lastOrNull;
+
+                    return ListTile(
+                      leading: Stack(
+                        children: [
+                          CircleAvatar(
+                            child: Text(
+                              u.displayName.isNotEmpty
+                                  ? u.displayName.characters.first
+                                  : '?',
+                            ),
+                          ),
+                          Positioned(
+                            right: 0,
+                            bottom: 0,
+                            child: Container(
+                              width: 12,
+                              height: 12,
+                              decoration: BoxDecoration(
+                                color: statusColor,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: Theme.of(context)
+                                      .scaffoldBackgroundColor,
+                                  width: 2,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      title: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              isSelf
+                                  ? '${u.displayName} (我的多设备)'
+                                  : u.displayName,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: statusColor.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              statusText,
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: statusColor,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      subtitle: Text(
+                        lastMsg != null
+                            ? lastMsg.text
+                            : '${u.devices.length} 台设备 · @${u.username}',
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: statusColor.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(6),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => _openChat(
+                        title: isSelf ? '我的其他设备' : u.displayName,
+                        conversationId: u.userId,
+                        targetUserId: u.userId,
                       ),
-                      child: Text(
-                        statusText,
-                        style: TextStyle(fontSize: 10, color: statusColor),
-                      ),
-                    ),
-                  ],
-                ),
-                subtitle: Text(
-                  lastMsg != null
-                      ? lastMsg.text
-                      : '${u.devices.length} 台设备 · @${u.username}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _openChat(
-                  title: isSelf ? '我的其他设备' : u.displayName,
-                  conversationId: u.userId,
-                  targetUserId: u.userId,
-                ),
-              );
-            }),
-          ],
-        ),
+                    );
+                  }),
+                ],
+              ),
             ),
             if (_dragging)
               Positioned.fill(
