@@ -16,7 +16,6 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
-rand = "0.8"
 bytes = "1"
 futures-util = "0.3"
 tracing = "0.1"

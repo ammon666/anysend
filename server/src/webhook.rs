@@ -176,10 +176,12 @@ pub async fn receive_webhook(
                 let mut stmt = conn
                     .prepare("SELECT user_id FROM group_members WHERE group_id = ?1")
                     .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-                stmt.query_map(params![target_id], |r| r.get(0))
+                let rows = stmt
+                    .query_map(params![target_id], |r| r.get(0))
                     .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                rows
             }
             _ => db::list_users(&conn)
                 .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
