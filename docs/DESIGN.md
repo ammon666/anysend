@@ -7,7 +7,7 @@
 
 ## 1. 核心目标与设计原则
 
-1. **单套客户端代码**：使用 **Flutter** 维护 Android 与 Windows 共用 UI 与业务逻辑，后续演进可通过 `flutter_rust_bridge` 无缝接入 Rust `iroh`（QUIC + NAT 打洞）核心。
+1. **单套客户端代码**：使用 **Flutter** 维护 Android 与 Windows 共用 UI 与业务逻辑，Rust `iroh`（QUIC + NAT 打洞）核心已独立为 `rust_core/` crate，经 C ABI + `dart:ffi` 接入（Phase 2 已落地，见 §9）。
 2. **局域网优先，无感降级**：
    - 同局域网：自动发现并走本地直连高速传输（消息 & 文件不经服务器）。
    - 跨网在线：直连/P2P（MVP 阶段通过 Hub WebSocket 实时转发，Phase 2 通过 `iroh` QUIC 打洞 + `iroh-relay` 中继兜底）。
@@ -63,7 +63,7 @@
 一个人可以同时拥有手机、笔记本、台式机等多台设备，因此必须区分 **`User`** 与 **`Device`**：
 
 - **`users`**：`user_id`、`username`（唯一）、`display_name`、`role`（`admin` / `member`）、`ntfy_topic`（每个用户独立随机 topic）、`created_at`
-- **`devices`**：`device_id`、`user_id`、`device_name`、`platform`（`android` / `windows`）、`public_key`（X25519 公钥 Base64，用于信封加密）、`iroh_endpoint_id`（Phase 2 预留）、`token_hash`（SHA-256）、`last_seen_at`
+- **`devices`**：`device_id`、`user_id`、`device_name`、`platform`（`android` / `windows`）、`public_key`（X25519 公钥 Base64，用于信封加密）、`iroh_endpoint_id`（Phase 2 起由客户端经 `PUT /api/v1/me/endpoint` 上报）、`token_hash`（SHA-256）、`last_seen_at`
 - **`invite_codes`**：管理员签发的一次性/限次邀请码，**关闭开放公网注册**，防止陌生人占用服务器资源。
 - **`groups` & `group_members`**：轻量群聊（< 50 人采用**客户端扇出 Fan-out**投递，天然支持端到端加密与任意成员离线）。
 - **`offline_messages`**：按目标 `device_id` 存放的密文消息队列，`msg_id` + `to_device_id` 联合唯一，客户端拉取并 ACK 后删除。
@@ -84,7 +84,7 @@
    - 成功后消息角标显示 **`局域网`**，完全不消耗 VPS 带宽。
 2. **优先级 2：公网 P2P / 实时通道**
    - MVP 阶段：通过 `anysend-hub` WebSocket 实时加密转发，角标显示 **`在线直转`**。
-   - Phase 2 阶段：接入 `iroh 1.0`（Rust core），按 `iroh_endpoint_id` 公钥自动尝试 UDP 打洞直连（`P2P`）→ 打不通回退 `iroh-relay`（`中继`）。
+   - Phase 2 阶段（已实现）：`rust_core/`（crate `anysend_iroh`，Cargo 锁定 `iroh 0.35`）提供 iroh endpoint，按对端 `iroh_endpoint_id` 自动尝试 UDP 打洞直连（`P2P`）→ 打不通经 `iroh-relay`（`中继`）。ALPN 为 `anysend/p2p/1`，连接超时 8 秒、单次 IO 超时 12 秒，单条信封上限 2 MB；P2P 只承载已 E2EE 的文本信封，文件仍走 Hub blob；本机缺少 `anysend_iroh` 动态库时自动退化为 Hub 转发。
 3. **优先级 3：离线暂存兜底**
    - 若目标设备不在线，或直连探测超时（默认 2 秒），自动上传密文至 `anysend-hub` 的 `offline_messages`，角标显示 **`离线暂存`**。
    - 同时由 `anysend-hub` 异步向目标用户关联的 **`ntfy_topic`** 推送一条不含敏感正文的唤醒通知（或摘要，可配置）。
@@ -116,7 +116,7 @@
    - Windows 端常驻托盘并维持 WebSocket；
    - Android 端前台使用时维持 WebSocket，切后台后依赖 `ntfy`。
 2. **后台唤醒 / 系统推送**：
-   - 服务端 `anysend-hub` 在产生离线消息、离线文件或 Webhook 时，向 `ntfy` 内网地址 `http://ntfy:80/{user.ntfy_topic}` POST 通知（携带鉴权 Token）。
+   - 服务端 `anysend-hub` 在产生离线消息、离线文件或 Webhook 时，向 `ntfy` 内网地址 `http://anysend-ntfy:80/{user.ntfy_topic}`（`NTFY_INTERNAL_URL`，走 `1panel-network` 容器名）POST 通知（携带鉴权 Token）。
    - 手机安装开源 **`ntfy` Android App**（F-Droid / GitHub Release），填入自建地址并关闭电池优化，即可稳定收到系统通知（也可以后续将 UnifiedPush 集成进 Anysend 客户端自身）。
 3. **打开即补收**：
    - 每次客户端启动或网络恢复，立即调用 `GET /api/v1/messages/pending` 增量拉取所有离线消息并逐条 `ACK`。
@@ -154,21 +154,68 @@ Content-Type: application/json
 
 | 工作流文件 | 触发条件 | 产出 |
 | :--- | :--- | :--- |
-| `.github/workflows/ci.yml` | PR / Push | Rust `cargo check` + Flutter `analyze` & `test` |
-| `.github/workflows/build-hub-docker.yml` | `server/**` 变更或打 tag `v*` | 构建 `anysend-hub` Docker 镜像并推送到 `ghcr.io/<owner>/anysend-hub` |
-| `.github/workflows/build-client-android.yml` | `client/**` 变更或打 tag `v*` | 编译 `app-release.apk` 上传 Artifact / 挂载 Release |
-| `.github/workflows/build-client-windows.yml` | `client/**` 变更或打 tag `v*` | 编译 Windows Release 并打包 `.zip` 上传 Artifact / 挂载 Release |
+| `.github/workflows/ci.yml` | push 到 `main`/`master`、PR | ① `server/`：Rust `cargo check`；② `client/`：Flutter `pub get` + `analyze` + `test` |
+| `.github/workflows/build-hub-docker.yml` | `server/**` 或本工作流变更、tag `v*`、手动 | 多架构（`linux/amd64` + `linux/arm64`）构建并推送 `ghcr.io/<owner>/anysend-hub`（`latest` / `sha-*` / semver） |
+| `.github/workflows/build-client-android.yml` | tag `v*` 或手动 | 编译 `app-release.apk` 上传 Artifact / 挂到 GitHub Release |
+| `.github/workflows/build-client-windows.yml` | tag `v*` 或手动 | 编译 Windows Release 并打包 `.zip` 上传 Artifact / 挂到 GitHub Release |
+
+> **CI 依赖说明**：`client/` 的 `window_manager`、`tray_manager` 依赖 `nativeapi` → `cnativeapi`（带原生构建钩子）。在 ubuntu runner 上跑 `flutter test` 会编译该原生库，需要 GTK3 / X11 / Xi 的开发包；因此 `ci.yml` 的客户端任务先安装 `libgtk-3-dev libx11-dev libxi-dev pkg-config` 再执行 analyze / test。`rust_core/` 目前不参与 CI（无对应任务），需要本地 `cargo build --release` 验证。
 
 ---
 
-## 8. 演进路线
+## 8. 部署配置约定（Docker Compose）
 
-- **MVP（当前已完成骨架与核心代码）**：
+`deploy/docker-compose.yml` 默认是 **IP 直连验证版**（跳过域名与反代），先把链路跑通，再切域名 + OpenResty（`docs/DEPLOY.md` 第四节）。两种形态下容器内监听端口、环境变量、网络保持一致，只换对外入口。
+
+### 8.1 服务、端口与地址
+
+| 服务 | 容器名 | 容器内监听 | 宿主机映射（验证版） | 对外地址 | 关键配置 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Hub | `anysend-hub` | `8080`（`BIND_ADDR=0.0.0.0:8080`） | `18080:8080` | `http://149.118.43.128:18080` | `PUBLIC_URL`、`RELAY_URL`、`NTFY_PUBLIC_URL`、`NTFY_INTERNAL_URL` 等（见 8.4） |
+| iroh-relay | `anysend-iroh-relay` | `3340/tcp`（`http_bind_addr`） | `3340:3340`、`3478:3478/udp` | `http://149.118.43.128:3340` | `deploy/iroh-relay/config.toml` |
+| ntfy | `anysend-ntfy` | `80`（`NTFY_LISTEN_HTTP=:80`） | `8081:80` | `http://149.118.43.128:8081` | `NTFY_*` 环境变量 |
+
+- **宿主机 8080 让给 1Panel 已有服务**，Hub 改映射到 `18080`；容器内 Hub 仍监听 `8080`，所以 `deploy/openresty/hub.conf.example` 里写的仍是 `anysend-hub:8080`。
+- 三个服务都加入已存在的外部网络 `1panel-network`（`external: true`），不新建网络；后续切域名时 OpenResty 直接用容器名反代。
+- 验证阶段 `PUBLIC_URL` / `RELAY_URL` / `NTFY_PUBLIC_URL` 在 compose 里固定写公网 IP，避免被 `.env` 里旧的 `https://*.example.com` 覆盖。
+
+### 8.2 iroh-relay：配置必须以「文件」形式出现在容器里
+
+- iroh-relay 只认 `--config-path <文件>`，配置是 **TOML**。镜像 ENTRYPOINT 已是 `/iroh-relay`，compose 的 `command: ["--config-path", "/config/config.toml"]` 只传参数。
+- **挂载目录，不挂单文件**：`./iroh-relay:/config:ro`（`deploy/iroh-relay/config.toml` 就在这个目录里）。若写成单文件挂载，宿主机文件不存在时 Docker 会把挂载点建成**目录**，iroh-relay 随即报 `Error: config-path must be a file` 并无限重启——这是此前容器重启的根因。
+- `http_bind_addr = "0.0.0.0:3340"` 必须是 `0.0.0.0`（写 `127.0.0.1` 容器外访问不到）；不加 `[tls]` 段（HTTPS 留给 OpenResty）；`[access] shared_token` 与客户端填的中继 Token 保持一致。
+
+### 8.3 ntfy：只用 `NTFY_*` 环境变量，不挂配置文件
+
+- `binwiederhier/ntfy` 镜像默认从 `/etc/ntfy/server.yml` 读配置。仓库里的 `deploy/ntfy/server.yml` **不再挂载**，仅作字段对照参考；compose 用 `command: ["serve"]` + 环境变量（`NTFY_BASE_URL`、`NTFY_LISTEN_HTTP`、`NTFY_BEHIND_PROXY`、`NTFY_CACHE_FILE`、`NTFY_CACHE_DURATION`、`NTFY_ATTACHMENT_CACHE_DIR`、`NTFY_AUTH_FILE`、`NTFY_AUTH_DEFAULT_ACCESS`、`NTFY_ENABLE_LOGIN`、`NTFY_WEB_ROOT`）完成配置，不依赖任何宿主机配置文件。
+- `Error: config-path must be a file` 出自 iroh-relay，ntfy 本身不报这句；旧编排把配置文件挂载/参数搞混后才出现两个容器同时重启。
+- 需要落盘的状态只在数据目录：`./data/ntfy/cache:/var/cache/ntfy`（缓存库与 `auth.db` 都在里面）。
+- 验证阶段 `NTFY_AUTH_DEFAULT_ACCESS=read-write`，Hub 不配 Token 也能推送；**跑通后改回 `deny-all` 并配置 `NTFY_TOKEN`**，再重建容器（见 8.4）。
+
+### 8.4 Hub 环境变量、注册与重建
+
+- 环境变量名以 `server/src/config.rs` 为准：`BIND_ADDR`、`DATA_DIR`、`ADMIN_TOKEN`、`ADMIN_USERNAME`、`ADMIN_DISPLAY_NAME`、`PUBLIC_URL`、`RELAY_URL`、`NTFY_ENABLED`、`NTFY_INTERNAL_URL`、`NTFY_PUBLIC_URL`、`NTFY_TOKEN`、`MAX_BLOB_SIZE_MB`、`MAX_TOTAL_BLOBS_GB`、`EXPIRE_DAYS`。
+- compose 里的 `${ANYSEND_*}` 只是从 `.env` 取值再注入：`.env` 写 `ANYSEND_ADMIN_TOKEN=...` 才覆盖 `ADMIN_TOKEN`；默认值 `change-me-admin-token-please-use-random` 仅供首次试用，**正式使用前必须改掉**。`.env` 里旧的 `HUB_PUBLIC_URL` / `RELAY_PUBLIC_URL` / `NTFY_PUBLIC_URL` 目前不被 compose 引用。
+- 环境变量只在创建容器时注入；改 `.env` 或 compose 之后必须 `docker compose up -d --force-recreate`（`restart` 不会重新读取）。
+- 首次启动（空库）自动创建管理员 `admin` 并生成一个 `ANY-XXXXXXXX` 初始邀请码（最多 10 次、30 天有效），日志会打印；之后不再重复生成。数据在 `./data/hub:/data`（`anysend.db` 与离线文件）。
+- 注册时「邀请码」栏既可填邀请码表里的码，也可填与 `ADMIN_TOKEN` **完全相等**的值，后者注册出的设备直接是 `admin` 角色。
+
+### 8.5 健康检查与 502 的由来
+
+- Hub 是纯 API 服务，**根路径 `/` 没有页面**（404 属正常），健康检查看 `GET /health` → `{"status":"ok","service":"anysend-hub"}`；`GET /api/v1/info` 可核对 `public_url`、`relay_url`、`ntfy_enabled`、`ntfy_public_url` 等实际生效值。
+- 之前访问 `http://149.118.43.128:8080` 返回 **502 Bad Gateway** 的原因：Hub 当时没有把端口发布到宿主机，宿主机 8080 上应答的是配域名时留下的 1Panel OpenResty 站点，它的上游指向不可达的地址，于是 OpenResty 回 502。验证版不再经 OpenResty，由 Hub 直接在宿主机 `18080` 对外提供；切回域名时再按 `deploy/openresty/*.conf.example` 反代到 `anysend-hub:8080` / `anysend-iroh-relay:3340` / `anysend-ntfy:80`（三者都在 `1panel-network` 内）。
+
+---
+
+## 9. 演进路线
+
+- **MVP（已完成）**：
   - `anysend-hub` 完整 Rust 服务（邀请码、多设备目录、WebSocket、加密离线信箱、离线文件分块上传/下载/引用计数/过期清理、Webhook、自建 `ntfy` 对接）。
   - `deploy/` 完整 `1panel-network` Docker Compose、`iroh-relay`、`ntfy` 与 OpenResty 反代模板。
   - `client/` Flutter 单套代码（Android + Windows）：局域网 UDP 发现 + HTTP 直传、Hub 在线转发、X25519 + XChaCha20-Poly1305 离线信封加密、离线文件上传下载、Webhook/ntfy 设置。
   - `.github/workflows/` 四条完整自动化流水线。
-- **Phase 2（增强体验）**：
-  - 将 `client/` 中网络层通过 `flutter_rust_bridge v2` 替换为 `rust_core`（集成 **`iroh 1.0`** + `iroh-blobs`），实现公网跨 NAT QUIC 打洞与 `iroh-relay` 加密中继。
-  - 集成 Windows 系统托盘、开机自启与原生 Toast 通知，以及 Android 分享菜单、本地通知与可选前台保活服务。
-  - 群聊管理 UI、消息搜索、图片/视频缩略图预览与桌面端拖拽发送。
+- **Phase 2（已完成，2026-12-27）**：
+  - **P2P / iroh 传输**：新增 `rust_core/`（crate `anysend_iroh`，`cdylib` + `staticlib`），以 C ABI（`anysend_iroh_start` / `send` / `endpoint_id` / `stop`，事件回调 kind 1 就绪、2 收到信封、3 发送结果）暴露给客户端，`client/lib/services/p2p_service.dart` 用 `dart:ffi` 加载；未采用 `flutter_rust_bridge` 与 `iroh-blobs`。当前锁定 `iroh 0.35`，**尚未在 AMMON-PC 上编译验证**（本机无 Rust 工具链），首次 `cargo build --release` 需按 `rust_core/README.md` 的「可能需要调整的符号」清单核对 API。客户端经 `PUT /api/v1/me/endpoint` 上报 `iroh_endpoint_id`，服务端由 `/api/v1/directory` 下发；发送时先试 LAN，再试 P2P（超时即放弃并回退），最后走 Hub 在线转发 / 离线信箱；文件仍走 Hub blob。
+  - **群管理**：服务端新增 `PATCH/DELETE /api/v1/groups/{group_id}`、`POST/DELETE /api/v1/groups/{group_id}/members/{user_id}`、`POST /api/v1/groups/{group_id}/leave`（仅群主 `created_by` 可改名、增删成员、解散，群主不能退群）；客户端新增建群、改名、成员增删、退出与解散。
+  - **系统集成**：Windows 托盘常驻（最小化到托盘、托盘右键菜单、关闭到托盘）、原生 Toast 通知、开机自启（写当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Anysend` 项）；Android 前台保活服务（`flutter_foreground_task`，类型 `remoteMessaging`）、本地通知（`flutter_local_notifications`，含通知权限）、分享菜单接收（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`，`*/*`，文本与文件）。`android/app/build.gradle.kts` 开启 core library desugaring 与 multidex。
+  - **体验增强**：消息搜索、图片/视频缩略图（`fc_native_video_thumbnail`）、系统打开附件（`open_filex`）、桌面端拖拽发送（`desktop_drop`）。
