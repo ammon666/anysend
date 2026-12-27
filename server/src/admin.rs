@@ -12,7 +12,7 @@ use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Html;
-use axum::routing::delete;
+use axum::routing::{delete, get};
 use axum::{Json, Router};
 use rusqlite::{params, Connection};
 use serde_json::json;
