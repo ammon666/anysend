@@ -32,11 +32,30 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("anysendRelease") {
+            // CI 通过环境变量注入正式签名（keystore 不入库，见 build-client-android.yml）
+            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            val ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            val kAlias = System.getenv("ANDROID_KEY_ALIAS")
+            val kPass = System.getenv("ANDROID_KEY_PASSWORD")
+            if (ksPath != null && ksPass != null && kAlias != null && kPass != null) {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = kAlias
+                keyPassword = kPass
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // 有正式签名时使用正式 keystore，否则退回 debug 签名（本地开发）
+            signingConfig =
+                if (signingConfigs.getByName("anysendRelease").storeFile != null)
+                    signingConfigs.getByName("anysendRelease")
+                else
+                    signingConfigs.getByName("debug")
         }
     }
 }
