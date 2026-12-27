@@ -1,5 +1,12 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:path/path.dart' as p;
+
 import '../models/app_models.dart';
 import '../services/anysend_controller.dart';
 
@@ -28,6 +35,9 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
+  final _searchCtrl = TextEditingController();
+  String _query = '';
+  final Map<String, Uint8List?> _thumbCache = {};
   bool _sendingFile = false;
 
   Future<void> _sendText() async {
@@ -82,10 +92,364 @@ class _ChatScreenState extends State<ChatScreen> {
     return '${(bytes / 1024 / 1024).toStringAsFixed(2)} MB';
   }
 
+  // ------------------------- Phase 2：附件预览 / 打开 -------------------------
+
+  bool _hasExt(String name, List<String> exts) =>
+      exts.contains(p.extension(name).toLowerCase().replaceFirst('.', ''));
+
+  bool _isImageName(String name) =>
+      _hasExt(name, const ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp']);
+
+  bool _isVideoName(String name) =>
+      _hasExt(name, const ['mp4', 'mov', 'mkv', 'webm', 'm4v', 'avi', '3gp']);
+
+  Future<void> _openLocal(String path) async {
+    try {
+      final res = await OpenFilex.open(path);
+      if (res.type != ResultType.done && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('无法打开文件: `${res.message}')),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('无法打开文件: `$e')),
+      );
+    }
+  }
+
+  /// 视频首帧缩略图（带缓存，失败时降级为图标）。
+  Future<Uint8List?> _videoThumb(String path) async {
+    if (_thumbCache.containsKey(path)) return _thumbCache[path];
+    Uint8List? bytes;
+    try {
+      bytes = await FcNativeVideoThumbnail().saveThumbnailToBytes(
+        srcFile: path,
+        width: 200,
+        height: 200,
+        format: 'jpeg',
+        quality: 70,
+      );
+    } catch (_) {
+      bytes = null;
+    }
+    _thumbCache[path] = bytes;
+    return bytes;
+  }
+
+  Widget _buildThumbFallback(IconData icon) {
+    return Container(
+      width: 200,
+      height: 140,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: Colors.black12,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Icon(icon, size: 36),
+    );
+  }
+
+  Widget _buildPreview(BuildContext context, FileOffer offer) {
+    final localPath = offer.localPath;
+    if (localPath == null || localPath.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    if (_isImageName(offer.fileName)) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.file(
+          File(localPath),
+          width: 200,
+          height: 140,
+          cacheWidth: 200,
+          fit: BoxFit.cover,
+          errorBuilder: (context, error, stack) =>
+              _buildThumbFallback(Icons.broken_image_outlined),
+        ),
+      );
+    }
+    if (_isVideoName(offer.fileName)) {
+      return FutureBuilder<Uint8List?>(
+        future: _videoThumb(localPath),
+        builder: (ctx, snap) {
+          final bytes = snap.data;
+          if (bytes != null && bytes.isNotEmpty) {
+            return ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Image.memory(bytes, width: 200, height: 140, fit: BoxFit.cover),
+                  const Icon(Icons.play_circle_fill_rounded,
+                      color: Colors.white, size: 36),
+                ],
+              ),
+            );
+          }
+          return _buildThumbFallback(Icons.video_file_outlined);
+        },
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  // ------------------------- Phase 2：群管理 -------------------------
+
+  String _nameOf(String userId) {
+    final c = widget.controller;
+    if (userId == c.session?.userId) {
+      return '`${c.session!.displayName}（我）';
+    }
+    final hit = c.directory.where((u) => u.userId == userId).firstOrNull;
+    return hit?.displayName ?? userId;
+  }
+
+  String _firstChar(String text) {
+    final t = text.trim();
+    return t.isEmpty ? '?' : t.characters.first;
+  }
+
+  Future<void> _runGroupAction(
+    Future<void> Function() action, {
+    required String okText,
+  }) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await action();
+      messenger.showSnackBar(SnackBar(content: Text(okText)));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('操作失败: `$e')));
+    }
+  }
+
+  Future<void> _showGroupPanel() async {
+    final c = widget.controller;
+    final groupId = widget.groupId;
+    if (groupId == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetCtx) => ListenableBuilder(
+        listenable: c,
+        builder: (ctx, _) {
+          final group = c.groups.where((g) => g.groupId == groupId).firstOrNull;
+          if (group == null) {
+            return const Padding(
+              padding: EdgeInsets.all(24),
+              child: Center(child: Text('群聊已不存在')),
+            );
+          }
+          final isOwner = group.createdBy == c.session?.userId;
+          final members = group.memberUserIds;
+          final candidates =
+              c.directory.where((u) => !members.contains(u.userId)).toList();
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '`${group.name} · `${members.length} 人`${isOwner ? '（我是群主）' : ''}',
+                          style: Theme.of(ctx).textTheme.titleMedium,
+                        ),
+                      ),
+                      if (isOwner)
+                        IconButton(
+                          tooltip: '修改群名称',
+                          icon: const Icon(Icons.edit_outlined),
+                          onPressed: () => _renameGroupFlow(sheetCtx, group),
+                        ),
+                    ],
+                  ),
+                  if (isOwner && candidates.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          const Text('拉人进群：', style: TextStyle(fontSize: 12)),
+                          ...candidates.map(
+                            (u) => ActionChip(
+                              avatar: const Icon(Icons.person_add_alt_1, size: 16),
+                              label: Text(u.displayName),
+                              onPressed: () => _runGroupAction(
+                                () => c.addGroupMember(group.groupId, u.userId),
+                                okText: '已拉 `${u.displayName} 进群',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 280),
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: members
+                          .map(
+                            (uid) => ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: CircleAvatar(
+                                radius: 16,
+                                child: Text(_firstChar(_nameOf(uid))),
+                              ),
+                              title: Text(_nameOf(uid)),
+                              subtitle: uid == group.createdBy
+                                  ? const Text('群主')
+                                  : null,
+                              trailing: isOwner && uid != group.createdBy
+                                  ? IconButton(
+                                      tooltip: '移出群聊',
+                                      icon: const Icon(Icons.person_remove_outlined),
+                                      onPressed: () => _runGroupAction(
+                                        () => c.removeGroupMember(group.groupId, uid),
+                                        okText: '已移出 `${_nameOf(uid)}',
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ),
+                  const Divider(),
+                  if (isOwner)
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+                      onPressed: () => _confirmDeleteGroup(sheetCtx, group),
+                      icon: const Icon(Icons.delete_forever_outlined),
+                      label: const Text('解散群聊'),
+                    )
+                  else
+                    OutlinedButton.icon(
+                      onPressed: () => _confirmLeaveGroup(sheetCtx, group),
+                      icon: const Icon(Icons.logout_rounded),
+                      label: const Text('退出群聊'),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _renameGroupFlow(BuildContext sheetCtx, GroupInfo group) async {
+    final c = widget.controller;
+    final nameCtrl = TextEditingController(text: group.name);
+    final newName = await showDialog<String>(
+      context: sheetCtx,
+      builder: (ctx) => AlertDialog(
+        title: const Text('修改群名称'),
+        content: TextField(
+          controller: nameCtrl,
+          autofocus: true,
+          maxLength: 30,
+          decoration: const InputDecoration(
+            labelText: '群名称',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, nameCtrl.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (newName == null || newName.isEmpty || newName == group.name) return;
+    await _runGroupAction(
+      () => c.renameGroup(group.groupId, newName),
+      okText: '群名称已更新',
+    );
+  }
+
+  Future<void> _confirmDeleteGroup(BuildContext sheetCtx, GroupInfo group) async {
+    final c = widget.controller;
+    final ok = await showDialog<bool>(
+      context: sheetCtx,
+      builder: (ctx) => AlertDialog(
+        title: const Text('解散群聊'),
+        content: Text('确定解散「`${group.name}」？解散后所有成员将不能再在此群发言。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确定解散'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await c.deleteGroup(group.groupId);
+      if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('解散失败: `$e')));
+      }
+    }
+  }
+
+  Future<void> _confirmLeaveGroup(BuildContext sheetCtx, GroupInfo group) async {
+    final c = widget.controller;
+    final ok = await showDialog<bool>(
+      context: sheetCtx,
+      builder: (ctx) => AlertDialog(
+        title: const Text('退出群聊'),
+        content: Text('确定退出「`${group.name}」？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('退出'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await c.leaveGroup(group.groupId);
+      if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('退群失败: `$e')));
+      }
+    }
+  }
   @override
   void dispose() {
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -98,7 +462,8 @@ class _ChatScreenState extends State<ChatScreen> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
-        final list = widget.controller.messagesFor(widget.conversationId);
+        final all = widget.controller.messagesFor(widget.conversationId);
+        final list = filterMessages(all, _query);
 
         return Scaffold(
           appBar: AppBar(
@@ -117,16 +482,50 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
               ],
             ),
+            actions: [
+              if (widget.groupId != null)
+                IconButton(
+                  tooltip: '群管理',
+                  icon: const Icon(Icons.group_outlined),
+                  onPressed: _showGroupPanel,
+                ),
+            ],
           ),
           body: Column(
             children: [
+              if (!widget.isWebhook)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  child: TextField(
+                    controller: _searchCtrl,
+                    onChanged: (v) => setState(() => _query = v),
+                    decoration: InputDecoration(
+                      hintText: '搜索聊天记录（内容 / 发送人 / 文件名）',
+                      prefixIcon: const Icon(Icons.search, size: 20),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: '清空搜索',
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() => _query = '');
+                              },
+                            ),
+                      isDense: true,
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                ),
               Expanded(
                 child: list.isEmpty
                     ? Center(
                         child: Text(
-                          widget.isWebhook
-                              ? '还没有收到 Webhook 通知'
-                              : '发送消息或文件，支持局域网极速直传和离线发送',
+                          _query.trim().isNotEmpty
+                              ? '没有匹配「`${_query.trim()}」的消息'
+                              : widget.isWebhook
+                                  ? '还没有收到 Webhook 通知'
+                                  : '发送消息或文件，支持局域网极速直传和离线发送',
                           style: TextStyle(color: cs.onSurfaceVariant),
                         ),
                       )
@@ -206,6 +605,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final textColor = m.isMine ? cs.onPrimaryContainer : cs.onSurface;
 
     final badgeColor = switch (m.mode) {
+      TransportMode.p2p => Colors.indigo,
       TransportMode.lan => Colors.teal,
       TransportMode.onlineHub => Colors.green,
       TransportMode.offlineQueued => Colors.orange,
@@ -272,9 +672,15 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget _buildFileCard(BuildContext context, ChatMessage m, Color textColor) {
     final offer = m.fileOffer!;
     final downloaded = offer.localPath != null && offer.localPath!.isNotEmpty;
+    final hasPreview = downloaded &&
+        (_isImageName(offer.fileName) || _isVideoName(offer.fileName));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (hasPreview) ...[
+          _buildPreview(context, offer),
+          const SizedBox(height: 6),
+        ],
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -305,15 +711,26 @@ class _ChatScreenState extends State<ChatScreen> {
           ],
         ),
         const SizedBox(height: 6),
-        if (downloaded)
+        if (downloaded) ...[
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: () => _openLocal(offer.localPath!),
+                icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                label: const Text('打开'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
           SelectableText(
-            '已保存: ${offer.localPath}',
+            '已保存: `${offer.localPath}',
             style: TextStyle(
               fontSize: 11,
               color: textColor.withValues(alpha: 0.8),
             ),
-          )
-        else if (offer.blobId != null)
+          ),
+        ] else if (offer.blobId != null)
           TextButton.icon(
             onPressed: () async {
               final messenger = ScaffoldMessenger.of(context);
@@ -321,11 +738,11 @@ class _ChatScreenState extends State<ChatScreen> {
                 final path =
                     await widget.controller.downloadAndDecryptOfflineFile(m);
                 messenger.showSnackBar(
-                  SnackBar(content: Text('文件已解密保存至: $path')),
+                  SnackBar(content: Text('文件已解密保存至: `$path')),
                 );
               } catch (e) {
                 messenger.showSnackBar(
-                  SnackBar(content: Text('下载失败: $e')),
+                  SnackBar(content: Text('下载失败: `$e')),
                 );
               }
             },

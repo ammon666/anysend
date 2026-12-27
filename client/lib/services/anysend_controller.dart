@@ -9,6 +9,8 @@ import '../models/app_models.dart';
 import 'api_service.dart';
 import 'crypto_service.dart';
 import 'lan_service.dart';
+import 'p2p_service.dart';
+import 'platform_shell_service.dart';
 import 'storage_service.dart';
 import 'windows_integration_service.dart';
 import 'ws_service.dart';
@@ -20,7 +22,14 @@ class AnysendController extends ChangeNotifier {
   final WsService ws = WsService();
   final LanService lan = LanService();
   final WindowsIntegrationService winIpc = WindowsIntegrationService();
+  final P2pService p2p = P2pService();
+  final PlatformShellService shell = PlatformShellService.instance;
   final Uuid _uuid = const Uuid();
+
+  /// 待回执的 P2P 文本发送（key = msgId|peerEndpointId）。
+  final Map<String, _OutboundEnvelope> _p2pAttempts = {};
+  /// 仍在等进行中的 P2P 回执的文本消息聚合状态。
+  final Map<String, _TextSendState> _textStates = {};
 
   ClientSession? session;
   bool loading = true;
@@ -49,6 +58,13 @@ class AnysendController extends ChangeNotifier {
       await winIpc.startIpcServer((paths) {
         enqueueExternalFiles(paths);
       });
+    }
+
+    shell.onIncomingFiles = enqueueExternalFiles;
+    try {
+      await shell.init();
+    } catch (e) {
+      debugPrint('shell init failed: $e');
     }
 
     if (session != null) {
@@ -123,6 +139,9 @@ class AnysendController extends ChangeNotifier {
   Future<void> logout() async {
     ws.dispose();
     await lan.stop();
+    await p2p.stop();
+    _p2pAttempts.clear();
+    _textStates.clear();
     await storage.clearSession();
     session = null;
     directory = [];
@@ -201,11 +220,186 @@ class AnysendController extends ChangeNotifier {
     };
     await lan.start(s);
 
+    p2p.onEnvelope = (env) {
+      _handleIncomingEnvelope(
+        env,
+        mode: TransportMode.p2p,
+        shouldAck: false,
+      );
+    };
+    p2p.onSendResult = _handleP2pSendResult;
+    await _startP2p(s);
+
     await refreshDirectory();
     await syncPendingMessages();
     await refreshWebhooks();
   }
 
+  // ------------------------- Phase 2：P2P（iroh）与群聊管理 -------------------------
+
+  /// 启动 iroh endpoint 并把本机 endpoint id 上报给 Hub（供好友 P2P 寻址）。
+  /// 没有 anysend_iroh 动态库时静默降级，发送链继续走 Hub。
+  Future<void> _startP2p(ClientSession s) async {
+    if (p2p.started) return;
+    try {
+      final ok = await p2p.start(relayUrl: s.relayUrl);
+      if (!ok) {
+        notifyListeners();
+        return;
+      }
+      var id = p2p.endpointId;
+      for (var i = 0; i < 25 && (id == null || id.isEmpty); i++) {
+        await Future.delayed(const Duration(milliseconds: 200));
+        id = p2p.endpointId;
+      }
+      if (id != null && id.isNotEmpty) {
+        await api.updateMyEndpoint(s, id);
+      } else {
+        p2p.lastError ??= 'iroh endpoint 未就绪（未拿到 endpoint id）';
+      }
+    } catch (e) {
+      p2p.lastError = '$e';
+    }
+    notifyListeners();
+  }
+
+  String _p2pKey(String msgId, String endpointId) => '$msgId|$endpointId';
+
+  /// 原生层回传发送结果：ok=false 时回退 Hub（在线直转或离线信箱）。
+  void _handleP2pSendResult(String peerEndpointId, bool ok) {
+    final keys = _p2pAttempts.entries
+        .where((e) => e.value.peerEndpointId == peerEndpointId)
+        .map((e) => e.key)
+        .toList();
+    for (final key in keys) {
+      final env = _p2pAttempts.remove(key);
+      if (env != null) _resolveP2pAttempt(env, ok);
+    }
+  }
+
+  void _handleP2pTimeout(String key) {
+    final env = _p2pAttempts.remove(key);
+    if (env != null) _resolveP2pAttempt(env, false);
+  }
+
+  void _resolveP2pAttempt(_OutboundEnvelope env, bool ok) {
+    final state = _textStates[env.msgId];
+    if (state == null) return;
+    if (state.pendingP2p > 0) state.pendingP2p--;
+    if (ok) {
+      state.anyP2p = true;
+      _finalizeTextSend(env.msgId);
+      return;
+    }
+    final s = session;
+    if (s == null) {
+      state.anyFailed = true;
+      _finalizeTextSend(env.msgId);
+      return;
+    }
+    // P2P 失败 / 超时：回退 Hub
+    unawaited(
+      _deliverViaHub(state, s, env).then((_) => _finalizeTextSend(env.msgId)),
+    );
+  }
+
+  Future<void> _deliverViaHub(
+    _TextSendState state,
+    ClientSession s,
+    _OutboundEnvelope env,
+  ) async {
+    try {
+      final res = await api.sendEnvelope(
+        s,
+        msgId: env.msgId,
+        toDeviceId: env.toDeviceId,
+        toUserId: env.toUserId,
+        groupId: env.groupId,
+        msgType: env.msgType,
+        senderPubkey: env.senderPubkey,
+        wrappedKey: env.wrappedKey,
+        nonce: env.nonce,
+        ciphertext: env.ciphertext,
+      );
+      if (res['delivered_ws'] == true) {
+        state.anyOnlineHub = true;
+      } else {
+        state.anyOffline = true;
+      }
+    } catch (_) {
+      state.anyFailed = true;
+    }
+  }
+
+  /// 状态优先级：LAN > P2P > Hub在线 > 离线信箱 > 失败。
+  void _finalizeTextSend(String msgId) {
+    final state = _textStates[msgId];
+    if (state == null || state.pendingP2p > 0) return;
+    _textStates.remove(msgId);
+    if (state.anyLan) {
+      _updateMessageStatus(msgId, status: 'sent', mode: TransportMode.lan);
+    } else if (state.anyP2p) {
+      _updateMessageStatus(msgId, status: 'sent', mode: TransportMode.p2p);
+    } else if (state.anyOnlineHub) {
+      _updateMessageStatus(msgId, status: 'sent', mode: TransportMode.onlineHub);
+    } else if (state.anyOffline) {
+      _updateMessageStatus(
+        msgId,
+        status: 'queued_offline',
+        mode: TransportMode.offlineQueued,
+      );
+    } else if (state.anyFailed) {
+      _updateMessageStatus(msgId, status: 'failed');
+    }
+  }
+
+  /// 新建群聊（创建者自动成为群主）。
+  Future<void> createGroup(String name, List<String> memberUserIds) async {
+    final s = session;
+    if (s == null) return;
+    await api.createGroup(s, name: name, memberUserIds: memberUserIds);
+    await refreshDirectory();
+  }
+
+  /// 群主改名。
+  Future<void> renameGroup(String groupId, String name) async {
+    final s = session;
+    if (s == null) return;
+    await api.updateGroup(s, groupId: groupId, name: name);
+    await refreshDirectory();
+  }
+
+  /// 群主拉人进群。
+  Future<void> addGroupMember(String groupId, String userId) async {
+    final s = session;
+    if (s == null) return;
+    await api.addGroupMember(s, groupId: groupId, userId: userId);
+    await refreshDirectory();
+  }
+
+  /// 群主移除成员（不能移出群主）。
+  Future<void> removeGroupMember(String groupId, String userId) async {
+    final s = session;
+    if (s == null) return;
+    await api.removeGroupMember(s, groupId: groupId, userId: userId);
+    await refreshDirectory();
+  }
+
+  /// 群主解散群聊。
+  Future<void> deleteGroup(String groupId) async {
+    final s = session;
+    if (s == null) return;
+    await api.deleteGroup(s, groupId);
+    await refreshDirectory();
+  }
+
+  /// 普通成员退群（群主需先解散）。
+  Future<void> leaveGroup(String groupId) async {
+    final s = session;
+    if (s == null) return;
+    await api.leaveGroup(s, groupId);
+    await refreshDirectory();
+  }
   Future<void> refreshDirectory() async {
     final s = session;
     if (s == null) return;
@@ -342,6 +536,10 @@ class AnysendController extends ChangeNotifier {
     storage.saveMessages(messages);
     if (!msg.isMine) {
       lastBannerNotice = '${msg.fromDisplayName}: ${msg.text}';
+      unawaited(shell.showIncomingNotification(
+        title: msg.fromDisplayName,
+        body: msg.text,
+      ));
     }
     notifyListeners();
   }
@@ -403,11 +601,7 @@ class AnysendController extends ChangeNotifier {
       return;
     }
 
-    var anyLan = false;
-    var anyOnlineHub = false;
-    var anyOffline = false;
-    var anyFailed = false;
-
+    final state = _TextSendState();
     for (final dev in targetDevices) {
       try {
         final enc = await crypto.encryptForRecipient(
@@ -438,50 +632,64 @@ class AnysendController extends ChangeNotifier {
         if (lanPeer != null) {
           final ok = await lan.sendDirectMessage(lanPeer, envelopeMap);
           if (ok) {
-            anyLan = true;
+            state.anyLan = true;
             continue;
           }
         }
 
-        // 2. 走 Hub（在线实时转发；若对方不在线则服务端自动存入离线信箱 + 触发 ntfy）
-        final res = await api.sendEnvelope(
-          s,
-          msgId: msgId,
-          toDeviceId: dev.deviceId,
-          toUserId: targetUserId,
-          groupId: groupId,
-          msgType: 'text',
-          senderPubkey: enc.senderPubkey,
-          wrappedKey: enc.wrappedKey,
-          nonce: enc.nonce,
-          ciphertext: enc.ciphertext,
-        );
-        if (res['delivered_ws'] == true) {
-          anyOnlineHub = true;
-        } else {
-          anyOffline = true;
+        // 2. 其次尝试 iroh P2P（打洞失败由自建 relay 中转；整体失败由回调触发回退 Hub）
+        final endpointId = dev.irohEndpointId;
+        if (p2p.started && endpointId != null && endpointId.isNotEmpty) {
+          final queued = await p2p.sendEnvelope(endpointId, envelopeMap);
+          if (queued) {
+            final key = _p2pKey(msgId, endpointId);
+            _p2pAttempts[key] = _OutboundEnvelope(
+              msgId: msgId,
+              toDeviceId: dev.deviceId,
+              toUserId: targetUserId,
+              groupId: groupId,
+              msgType: 'text',
+              senderPubkey: enc.senderPubkey,
+              wrappedKey: enc.wrappedKey,
+              nonce: enc.nonce,
+              ciphertext: enc.ciphertext,
+              peerEndpointId: endpointId,
+            );
+            state.pendingP2p++;
+            // 兜底超时：底层迟迟不给结果时按失败处理并回退 Hub
+            Timer(const Duration(seconds: 20), () => _handleP2pTimeout(key));
+            continue;
+          }
         }
+
+        // 3. 走 Hub（在线实时转发；对方不在线则服务端自动存入离线信箱 + 触发 ntfy）
+        await _deliverViaHub(
+          state,
+          s,
+          _OutboundEnvelope(
+            msgId: msgId,
+            toDeviceId: dev.deviceId,
+            toUserId: targetUserId,
+            groupId: groupId,
+            msgType: 'text',
+            senderPubkey: enc.senderPubkey,
+            wrappedKey: enc.wrappedKey,
+            nonce: enc.nonce,
+            ciphertext: enc.ciphertext,
+          ),
+        );
       } catch (_) {
-        anyFailed = true;
+        state.anyFailed = true;
       }
     }
 
-    if (anyLan) {
-      _updateMessageStatus(msgId, status: 'sent', mode: TransportMode.lan);
-    } else if (anyOnlineHub) {
-      _updateMessageStatus(
-        msgId,
-        status: 'sent',
-        mode: TransportMode.onlineHub,
-      );
-    } else if (anyOffline) {
-      _updateMessageStatus(
-        msgId,
-        status: 'queued_offline',
-        mode: TransportMode.offlineQueued,
-      );
-    } else if (anyFailed) {
-      _updateMessageStatus(msgId, status: 'failed');
+    _textStates[msgId] = state;
+    if (state.pendingP2p == 0) {
+      _finalizeTextSend(msgId);
+      return;
+    }
+    if (!state.anyLan) {
+      _updateMessageStatus(msgId, status: 'sending', mode: TransportMode.p2p);
     }
   }
 
@@ -714,7 +922,46 @@ class AnysendController extends ChangeNotifier {
   void dispose() {
     ws.dispose();
     lan.stop();
+    unawaited(p2p.stop());
     winIpc.stop();
+    unawaited(shell.dispose());
     super.dispose();
   }
+}
+
+/// 一条文本消息在多个目标设备上的发送汇总（等 P2P 回执期间用）。
+class _TextSendState {
+  bool anyLan = false;
+  bool anyP2p = false;
+  bool anyOnlineHub = false;
+  bool anyOffline = false;
+  bool anyFailed = false;
+  int pendingP2p = 0;
+}
+
+/// 已加密信封的参数集，用于 P2P 发送与失败后回退 Hub 复用同一份密文。
+class _OutboundEnvelope {
+  final String msgId;
+  final String toDeviceId;
+  final String? toUserId;
+  final String? groupId;
+  final String msgType;
+  final String senderPubkey;
+  final String wrappedKey;
+  final String nonce;
+  final String ciphertext;
+  final String peerEndpointId;
+
+  const _OutboundEnvelope({
+    required this.msgId,
+    required this.toDeviceId,
+    this.toUserId,
+    this.groupId,
+    required this.msgType,
+    required this.senderPubkey,
+    required this.wrappedKey,
+    required this.nonce,
+    required this.ciphertext,
+    this.peerEndpointId = '',
+  });
 }

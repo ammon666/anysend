@@ -1,0 +1,23 @@
+[package]
+name = "anysend_iroh"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Anysend P2P transport core (iroh) exposed over a C ABI for dart:ffi"
+
+[lib]
+name = "anysend_iroh"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+# iroh 0.3x → 1.x 期间 API 改名较多；首次构建时若报符号不存在，请对照
+# README.md 的「可能需要调整的符号」清单核对实际版本的 API。
+iroh = "0.35"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util"] }
+
+[profile.release]
+lto = true
+strip = true

@@ -10,14 +10,14 @@ mod ws;
 use auth::{api_err, require_admin_or_admin_device, require_device, ApiError};
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use config::AppConfig;
 use models::{
     AckMessagesRequest, CreateGroupRequest, CreateInviteRequest, DeviceInfo, DirectoryUser,
     EnvelopePayload, GroupInfo, InviteInfo, RegisterDeviceRequest, RegisterDeviceResponse,
-    SendMessageRequest, ServerInfoResponse,
+    SendMessageRequest, ServerInfoResponse, UpdateEndpointRequest, UpdateGroupRequest,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
@@ -87,6 +87,16 @@ async fn main() {
         // 目录与群聊
         .route("/api/v1/directory", get(get_directory))
         .route("/api/v1/groups", post(create_group).get(list_groups))
+            .route(
+                "/api/v1/groups/{group_id}",
+                patch(update_group).delete(delete_group),
+            )
+            .route(
+                "/api/v1/groups/{group_id}/members/{user_id}",
+                post(add_group_member).delete(remove_group_member),
+            )
+            .route("/api/v1/groups/{group_id}/leave", post(leave_group))
+            .route("/api/v1/me/endpoint", put(update_my_endpoint))
         // 在线转发与离线信箱
         .route("/api/v1/messages/send", post(send_message))
         .route("/api/v1/messages/pending", get(pending_messages))
@@ -552,4 +562,194 @@ async fn ack_messages(
             .unwrap_or(0);
     }
     Ok(Json(serde_json::json!({ "ok": true, "removed": removed })))
+}
+
+// ------------------------- 群聊管理 / P2P 寻址上报（Phase 2） -------------------------
+
+fn load_group_for_admin(
+    conn: &Connection,
+    group_id: &str,
+    user_id: &str,
+) -> Result<GroupInfo, ApiError> {
+    let group = db::get_group(conn, group_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "群聊不存在"))?;
+    if group.created_by != user_id {
+        return Err(api_err(StatusCode::FORBIDDEN, "只有群主可以管理群聊"));
+    }
+    Ok(group)
+}
+
+/// PATCH /api/v1/groups/{group_id}：群主改名、整组替换成员（群主自动保留）。
+async fn update_group(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(group_id): Path<String>,
+    Json(req): Json<UpdateGroupRequest>,
+) -> Result<Json<GroupInfo>, ApiError> {
+    let (_dev, user) = require_device(&headers, &state)?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    load_group_for_admin(&conn, &group_id, &user.user_id)?;
+
+    if let Some(name) = req.name.as_ref() {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(api_err(StatusCode::BAD_REQUEST, "群名称不能为空"));
+        }
+        if trimmed.chars().count() > 40 {
+            return Err(api_err(StatusCode::BAD_REQUEST, "群名称最多 40 个字"));
+        }
+        db::update_group_name(&conn, &group_id, trimmed)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+
+    if let Some(ids) = req.member_user_ids.as_ref() {
+        let mut valid: Vec<String> = Vec::new();
+        for uid in ids {
+            let exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM users WHERE user_id = ?1",
+                    params![uid.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            if exists.is_some() {
+                valid.push(uid.clone());
+            }
+        }
+        db::set_group_members(&conn, &group_id, &user.user_id, &valid)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+
+    let group = db::get_group(&conn, &group_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "群聊不存在"))?;
+    Ok(Json(group))
+}
+
+/// DELETE /api/v1/groups/{group_id}：群主解散群聊。
+async fn delete_group(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(group_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (_dev, user) = require_device(&headers, &state)?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    load_group_for_admin(&conn, &group_id, &user.user_id)?;
+    db::delete_group(&conn, &group_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// POST /api/v1/groups/{group_id}/members/{user_id}：群主直接拉人进群。
+async fn add_group_member(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((group_id, user_id)): Path<(String, String)>,
+) -> Result<Json<GroupInfo>, ApiError> {
+    let (_dev, user) = require_device(&headers, &state)?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    load_group_for_admin(&conn, &group_id, &user.user_id)?;
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM users WHERE user_id = ?1",
+            params![user_id.as_str()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if exists.is_none() {
+        return Err(api_err(StatusCode::NOT_FOUND, "要添加的用户不存在"));
+    }
+    db::add_group_member(&conn, &group_id, &user_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let group = db::get_group(&conn, &group_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "群聊不存在"))?;
+    Ok(Json(group))
+}
+
+/// DELETE /api/v1/groups/{group_id}/members/{user_id}：群主移除成员（不能移出群主）。
+async fn remove_group_member(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path((group_id, user_id)): Path<(String, String)>,
+) -> Result<Json<GroupInfo>, ApiError> {
+    let (_dev, user) = require_device(&headers, &state)?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    let group = load_group_for_admin(&conn, &group_id, &user.user_id)?;
+    if user_id == group.created_by {
+        return Err(api_err(StatusCode::BAD_REQUEST, "不能把群主移出群聊"));
+    }
+    db::remove_group_member(&conn, &group_id, &user_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let group = db::get_group(&conn, &group_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "群聊不存在"))?;
+    Ok(Json(group))
+}
+
+/// POST /api/v1/groups/{group_id}/leave：普通成员退群（群主需先解散）。
+async fn leave_group(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(group_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (_dev, user) = require_device(&headers, &state)?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    let group = db::get_group(&conn, &group_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "群聊不存在"))?;
+    if group.created_by == user.user_id {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "群主不能退出群聊，请直接解散群聊",
+        ));
+    }
+    db::remove_group_member(&conn, &group_id, &user.user_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// PUT /api/v1/me/endpoint：当前设备上报 iroh endpoint id（P2P 寻址用，可在注册后任时更新）。
+async fn update_my_endpoint(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(req): Json<UpdateEndpointRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (device, _user) = require_device(&headers, &state)?;
+    let endpoint_id = req.iroh_endpoint_id.trim();
+    if endpoint_id.is_empty() {
+        return Err(api_err(StatusCode::BAD_REQUEST, "iroh_endpoint_id 不能为空"));
+    }
+    if endpoint_id.len() > 256 {
+        return Err(api_err(StatusCode::BAD_REQUEST, "iroh_endpoint_id 过长"));
+    }
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    db::update_device_endpoint(&conn, &device.device_id, endpoint_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "device_id": device.device_id,
+        "iroh_endpoint_id": endpoint_id,
+    })))
 }

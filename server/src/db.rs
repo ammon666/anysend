@@ -464,3 +464,104 @@ pub fn cleanup_expired(conn: &Connection) -> SqlResult<(usize, usize)> {
 
     Ok((msg_deleted, blob_deleted))
 }
+
+/// 按 ID 读取单个群（含成员列表）；不存在返回 None。
+pub fn get_group(conn: &Connection, group_id: &str) -> SqlResult<Option<GroupInfo>> {
+    let row: Option<(String, String, String, i64)> = conn
+        .query_row(
+            "SELECT group_id, name, created_by, created_at FROM groups WHERE group_id = ?1",
+            params![group_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((group_id, name, created_by, created_at)) = row else {
+        return Ok(None);
+    };
+    let mut mstmt = conn.prepare("SELECT user_id FROM group_members WHERE group_id = ?1 ORDER BY rowid")?;
+    let members: Vec<String> = mstmt
+        .query_map(params![group_id], |r| r.get(0))?
+        .collect::<SqlResult<Vec<_>>>()?;
+    Ok(Some(GroupInfo {
+        group_id,
+        name,
+        created_by,
+        member_user_ids: members,
+        created_at,
+    }))
+}
+
+pub fn update_group_name(conn: &Connection, group_id: &str, name: &str) -> SqlResult<usize> {
+    conn.execute(
+        "UPDATE groups SET name = ?1 WHERE group_id = ?2",
+        params![name, group_id],
+    )
+}
+
+/// 用新的成员集合替换群成员（群主始终保留在群里）。返回最终成员列表。
+pub fn set_group_members(
+    conn: &Connection,
+    group_id: &str,
+    created_by: &str,
+    member_user_ids: &[String],
+) -> SqlResult<Vec<String>> {
+    let mut desired: Vec<String> = member_user_ids.to_vec();
+    if !desired.iter().any(|u| u == created_by) {
+        desired.push(created_by.to_string());
+    }
+    desired.sort();
+    desired.dedup();
+
+    let existing: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT user_id FROM group_members WHERE group_id = ?1")?;
+        stmt.query_map(params![group_id], |r| r.get(0))?
+            .collect::<SqlResult<Vec<_>>>()?
+    };
+    for uid in existing.iter().filter(|u| !desired.contains(u)) {
+        conn.execute(
+            "DELETE FROM group_members WHERE group_id = ?1 AND user_id = ?2",
+            params![group_id, uid],
+        )?;
+    }
+    for uid in desired.iter() {
+        conn.execute(
+            "INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?1, ?2)",
+            params![group_id, uid],
+        )?;
+    }
+    let mut mstmt = conn.prepare("SELECT user_id FROM group_members WHERE group_id = ?1 ORDER BY rowid")?;
+    mstmt
+        .query_map(params![group_id], |r| r.get(0))?
+        .collect::<SqlResult<Vec<_>>>()
+}
+
+pub fn add_group_member(conn: &Connection, group_id: &str, user_id: &str) -> SqlResult<usize> {
+    conn.execute(
+        "INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?1, ?2)",
+        params![group_id, user_id],
+    )
+}
+
+pub fn remove_group_member(conn: &Connection, group_id: &str, user_id: &str) -> SqlResult<usize> {
+    conn.execute(
+        "DELETE FROM group_members WHERE group_id = ?1 AND user_id = ?2",
+        params![group_id, user_id],
+    )
+}
+
+pub fn delete_group(conn: &Connection, group_id: &str) -> SqlResult<()> {
+    conn.execute("DELETE FROM group_members WHERE group_id = ?1", params![group_id])?;
+    conn.execute("DELETE FROM groups WHERE group_id = ?1", params![group_id])?;
+    Ok(())
+}
+
+/// 设备上报/更新自己的 iroh endpoint id（用于 P2P 直连寻址）。
+pub fn update_device_endpoint(
+    conn: &Connection,
+    device_id: &str,
+    endpoint_id: &str,
+) -> SqlResult<usize> {
+    conn.execute(
+        "UPDATE devices SET iroh_endpoint_id = ?1 WHERE device_id = ?2",
+        params![endpoint_id, device_id],
+    )
+}

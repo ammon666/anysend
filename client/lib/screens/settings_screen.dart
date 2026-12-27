@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/anysend_controller.dart';
+import '../services/platform_shell_service.dart';
 import '../services/windows_integration_service.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -129,6 +130,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final c = widget.controller;
     final s = c.session!;
     final isAdmin = s.role == 'admin';
+    final shell = PlatformShellService.instance;
 
     return ListenableBuilder(
       listenable: c,
@@ -245,7 +247,82 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
             ),
-            if (Platform.isWindows) ...[
+            if (Platform.isWindows || Platform.isAndroid) ...[
+              const SizedBox(height: 12),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('系统集成',
+                          style: Theme.of(context).textTheme.titleMedium),
+                      const SizedBox(height: 4),
+                      if (Platform.isWindows) ...[
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('关闭窗口时最小化到系统托盘'),
+                          subtitle: const Text('点关闭按钮不再退出，从托盘图标可重新打开或退出'),
+                          value: shell.minimizeToTray,
+                          onChanged: (v) async {
+                            await shell.setMinimizeToTray(v);
+                            if (mounted) setState(() {});
+                          },
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('桌面通知'),
+                          subtitle: const Text('收到新消息时弹出 Windows 原生通知'),
+                          value: shell.desktopToastEnabled,
+                          onChanged: (v) async {
+                            await shell.setDesktopToastEnabled(v);
+                            if (mounted) setState(() {});
+                          },
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('开机自启'),
+                          subtitle: const Text(
+                              '登录 Windows 后自动启动 Anysend（写入当前用户注册表 Run 项）'),
+                          value: shell.autoStartEnabled,
+                          onChanged: (v) async {
+                            final ok = await shell.setAutoStartEnabled(v);
+                            if (!context.mounted) return;
+                            setState(() {});
+                            if (!ok) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(v ? '开机自启设置失败' : '关闭开机自启失败'),
+                                ),
+                              );
+                            }
+                          },
+                        ),
+                      ],
+                      if (Platform.isAndroid)
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('后台保活（前台服务）'),
+                          subtitle: const Text('常驻通知栏保持后台在线，及时接收消息'),
+                          value: shell.androidKeepAlive,
+                          onChanged: (v) async {
+                            final ok = await shell.setAndroidKeepAlive(v);
+                            if (!context.mounted) return;
+                            setState(() {});
+                            if (!ok) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('保活服务开关失败，请检查通知权限'),
+                                ),
+                              );
+                            }
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],            if (Platform.isWindows) ...[
               const SizedBox(height: 12),
               Card(
                 child: Padding(

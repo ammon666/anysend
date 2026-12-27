@@ -314,4 +314,107 @@ class ApiService {
     final j = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
     return j['code'] as String;
   }
+  // ------------------------- Phase 2：群聊管理 / P2P 寻址上报 -------------------------
+
+  Future<GroupInfo> updateGroup(
+    ClientSession session, {
+    required String groupId,
+    String? name,
+    List<String>? memberUserIds,
+  }) async {
+    final resp = await _client
+        .patch(
+          Uri.parse('${_normalize(session.serverUrl)}/api/v1/groups/$groupId'),
+          headers: _authHeaders(session.deviceToken),
+          body: jsonEncode({
+            'name': ?name,
+            'member_user_ids': ?memberUserIds,
+          }),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (resp.statusCode != 200) {
+      throw Exception('更新群聊失败: ${utf8.decode(resp.bodyBytes)}');
+    }
+    return GroupInfo.fromJson(
+      jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>,
+    );
+  }
+
+  Future<GroupInfo> addGroupMember(
+    ClientSession session, {
+    required String groupId,
+    required String userId,
+  }) async {
+    final resp = await _client
+        .post(
+          Uri.parse(
+              '${_normalize(session.serverUrl)}/api/v1/groups/$groupId/members/$userId'),
+          headers: _authHeaders(session.deviceToken),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (resp.statusCode != 200) {
+      throw Exception('添加群成员失败: ${utf8.decode(resp.bodyBytes)}');
+    }
+    return GroupInfo.fromJson(
+      jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>,
+    );
+  }
+
+  Future<GroupInfo> removeGroupMember(
+    ClientSession session, {
+    required String groupId,
+    required String userId,
+  }) async {
+    final resp = await _client
+        .delete(
+          Uri.parse(
+              '${_normalize(session.serverUrl)}/api/v1/groups/$groupId/members/$userId'),
+          headers: _authHeaders(session.deviceToken),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (resp.statusCode != 200) {
+      throw Exception('移除群成员失败: ${utf8.decode(resp.bodyBytes)}');
+    }
+    return GroupInfo.fromJson(
+      jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>,
+    );
+  }
+
+  Future<void> deleteGroup(ClientSession session, String groupId) async {
+    final resp = await _client
+        .delete(
+          Uri.parse('${_normalize(session.serverUrl)}/api/v1/groups/$groupId'),
+          headers: _authHeaders(session.deviceToken),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (resp.statusCode != 200) {
+      throw Exception('解散群聊失败: ${utf8.decode(resp.bodyBytes)}');
+    }
+  }
+
+  Future<void> leaveGroup(ClientSession session, String groupId) async {
+    final resp = await _client
+        .post(
+          Uri.parse('${_normalize(session.serverUrl)}/api/v1/groups/$groupId/leave'),
+          headers: _authHeaders(session.deviceToken),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (resp.statusCode != 200) {
+      throw Exception('退出群聊失败: ${utf8.decode(resp.bodyBytes)}');
+    }
+  }
+
+  /// 上报本设备的 iroh endpoint id（P2P 寻址）。
+  Future<void> updateMyEndpoint(ClientSession session, String endpointId) async {
+    final resp = await _client
+        .put(
+          Uri.parse('${_normalize(session.serverUrl)}/api/v1/me/endpoint'),
+          headers: _authHeaders(session.deviceToken),
+          body: jsonEncode({'iroh_endpoint_id': endpointId}),
+        )
+        .timeout(const Duration(seconds: 8));
+    if (resp.statusCode != 200) {
+      throw Exception('上报 P2P 地址失败: ${utf8.decode(resp.bodyBytes)}');
+    }
+  }
 }

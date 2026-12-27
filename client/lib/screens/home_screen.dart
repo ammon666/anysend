@@ -1,3 +1,4 @@
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import '../models/app_models.dart';
@@ -15,6 +16,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   bool _pickerOpen = false;
+  bool _dragging = false;
 
   @override
   void initState() {
@@ -199,13 +201,16 @@ class _HomeScreenState extends State<HomeScreen> {
             FilledButton(
               onPressed: () async {
                 if (nameCtrl.text.trim().isEmpty || c.session == null) return;
-                await c.api.createGroup(
-                  c.session!,
-                  name: nameCtrl.text.trim(),
-                  memberUserIds: selected.toList(),
-                );
-                await c.refreshDirectory();
-                if (ctx.mounted) Navigator.pop(ctx);
+                try {
+                  await c.createGroup(nameCtrl.text.trim(), selected.toList());
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('建群失败: `$e')),
+                    );
+                  }
+                }
               },
               child: const Text('创建'),
             ),
@@ -286,7 +291,21 @@ class _HomeScreenState extends State<HomeScreen> {
         icon: const Icon(Icons.group_add_outlined),
         label: const Text('新建群聊'),
       ),
-      body: RefreshIndicator(
+      body: DropTarget(
+        enable: ModalRoute.of(context)?.isCurrent ?? true,
+        onDragEntered: (_) => setState(() => _dragging = true),
+        onDragExited: (_) => setState(() => _dragging = false),
+        onDragDone: (details) {
+          setState(() => _dragging = false);
+          final paths = details.files
+              .map((f) => f.path)
+              .where((p) => p.isNotEmpty)
+              .toList();
+          if (paths.isNotEmpty) widget.controller.enqueueExternalFiles(paths);
+        },
+        child: Stack(
+          children: [
+            RefreshIndicator(
         onRefresh: () async {
           await c.refreshDirectory();
           await c.syncPendingMessages();
@@ -447,6 +466,36 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               );
             }),
+          ],
+        ),
+            ),
+            if (_dragging)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: Container(
+                    color: cs.primary.withValues(alpha: 0.12),
+                    alignment: Alignment.center,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cs.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: cs.primary, width: 2),
+                      ),
+                      child: Text(
+                        '松开鼠标，发送到 Anysend',
+                        style: TextStyle(
+                          color: cs.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
       ),

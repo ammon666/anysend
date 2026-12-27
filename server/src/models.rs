@@ -196,3 +196,14 @@ pub struct ServerInfoResponse {
 pub struct ErrorResponse {
     pub error: String,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateGroupRequest {
+    pub name: Option<String>,
+    pub member_user_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateEndpointRequest {
+    pub iroh_endpoint_id: String,
+}

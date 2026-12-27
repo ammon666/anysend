@@ -1,5 +1,6 @@
 # Rust / Server
 server/target/
+rust_core/target/
 deploy/data/
 deploy/.env
 

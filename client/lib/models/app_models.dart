@@ -1,4 +1,5 @@
 enum TransportMode {
+  p2p,
   lan,
   onlineHub,
   offlineQueued,
@@ -8,6 +9,8 @@ enum TransportMode {
 extension TransportModeLabel on TransportMode {
   String get label {
     switch (this) {
+      case TransportMode.p2p:
+        return 'P2P直连';
       case TransportMode.lan:
         return '局域网';
       case TransportMode.onlineHub:
@@ -94,6 +97,7 @@ class DeviceInfo {
   final String deviceName;
   final String platform;
   final String publicKey;
+  final String? irohEndpointId;
   final int lastSeenAt;
   final bool online;
 
@@ -103,6 +107,7 @@ class DeviceInfo {
     required this.deviceName,
     required this.platform,
     required this.publicKey,
+    this.irohEndpointId,
     required this.lastSeenAt,
     required this.online,
   });
@@ -113,6 +118,9 @@ class DeviceInfo {
         deviceName: j['device_name'] as String,
         platform: j['platform'] as String? ?? 'unknown',
         publicKey: j['public_key'] as String? ?? '',
+        irohEndpointId: (j['iroh_endpoint_id'] as String?)?.trim().isEmpty ?? true
+            ? null
+            : (j['iroh_endpoint_id'] as String).trim(),
         lastSeenAt: (j['last_seen_at'] as num?)?.toInt() ?? 0,
         online: j['online'] as bool? ?? false,
       );
@@ -340,4 +348,23 @@ class WebhookEndpoint {
         targetId: j['target_id'] as String? ?? '',
         invokeUrl: j['invoke_url'] as String? ?? '',
       );
+}
+
+// ------------------------- 消息搜索（Phase 2） -------------------------
+
+/// 大小写不敏感的消息搜索：匹配正文、发送人、文件名。
+bool matchesMessageQuery(ChatMessage m, String query) {
+  final q = query.trim().toLowerCase();
+  if (q.isEmpty) return true;
+  if (m.text.toLowerCase().contains(q)) return true;
+  if (m.fromDisplayName.toLowerCase().contains(q)) return true;
+  final fname = m.fileOffer?.fileName;
+  if (fname != null && fname.toLowerCase().contains(q)) return true;
+  return false;
+}
+
+/// 过滤消息列表，保留原始顺序。
+List<ChatMessage> filterMessages(List<ChatMessage> messages, String query) {
+  if (query.trim().isEmpty) return messages;
+  return messages.where((m) => matchesMessageQuery(m, query)).toList();
 }
