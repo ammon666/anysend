@@ -2,8 +2,13 @@ name: Build Android Client
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+    paths:
+      - 'client/**'
+      - '.github/workflows/build-client-android.yml'
   workflow_dispatch:
 
 permissions:

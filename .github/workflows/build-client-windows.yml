@@ -2,8 +2,13 @@ name: Build Windows Client
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+    paths:
+      - 'client/**'
+      - '.github/workflows/build-client-windows.yml'
   workflow_dispatch:
 
 permissions:

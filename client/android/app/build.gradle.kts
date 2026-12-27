@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.anysend.anysend_client"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37 // flutter_local_notifications 23.x / androidx.core 1.19 需要 API 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -49,6 +49,8 @@ kotlin {
 
 flutter {
     source = "../.."
-}dependencies {
+}
+
+dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
