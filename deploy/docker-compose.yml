@@ -1,7 +1,9 @@
 # ==============================================================================
-# Anysend 服务端 Docker Compose
-# 约定：复用 1Panel 已有外部网络 1panel-network，不创建新网络
-# 所有 HTTPS/TLS 由 1Panel OpenResty 统一终结后反代至容器内部端口
+# Anysend 服务端 Docker Compose（零外部配置文件依赖，可直接粘贴进 1Panel 编排）
+# - 复用 1Panel 已有外部网络 1panel-network
+# - ntfy 全部通过环境变量配置，无需挂载 server.yml
+# - iroh-relay 使用 --dev HTTP 模式（后续配好域名反代可再切回 config.toml）
+# - anysend-hub 临时暴露 8080 端口，方便跳过域名直接用 IP:8080 验证
 # ==============================================================================
 
 services:
@@ -9,29 +11,27 @@ services:
     image: ${ANYSEND_HUB_IMAGE:-ghcr.io/ammon666/anysend-hub:latest}
     container_name: anysend-hub
     restart: unless-stopped
+    ports:
+      - "8080:8080"
     environment:
       - TZ=${TZ:-Asia/Shanghai}
       - RUST_LOG=info,anysend_hub=debug
       - BIND_ADDR=0.0.0.0:8080
       - DATA_DIR=/data
-      - ADMIN_TOKEN=${ANYSEND_ADMIN_TOKEN}
+      - ADMIN_TOKEN=${ANYSEND_ADMIN_TOKEN:-change-me-admin-token-please-use-random}
       - ADMIN_USERNAME=${ANYSEND_ADMIN_USERNAME:-admin}
       - ADMIN_DISPLAY_NAME=${ANYSEND_ADMIN_DISPLAY_NAME:-Admin}
-      - PUBLIC_URL=${HUB_PUBLIC_URL}
-      - RELAY_URL=${RELAY_PUBLIC_URL}
+      - PUBLIC_URL=${HUB_PUBLIC_URL:-http://149.118.43.128:8080}
+      - RELAY_URL=${RELAY_PUBLIC_URL:-}
       - NTFY_ENABLED=${NTFY_ENABLED:-true}
       - NTFY_INTERNAL_URL=http://anysend-ntfy:80
-      - NTFY_PUBLIC_URL=${NTFY_PUBLIC_URL}
+      - NTFY_PUBLIC_URL=${NTFY_PUBLIC_URL:-}
       - NTFY_TOKEN=${NTFY_TOKEN:-}
       - MAX_BLOB_SIZE_MB=${ANYSEND_MAX_BLOB_SIZE_MB:-512}
       - MAX_TOTAL_BLOBS_GB=${ANYSEND_MAX_TOTAL_BLOBS_GB:-20}
       - EXPIRE_DAYS=${ANYSEND_EXPIRE_DAYS:-7}
     volumes:
       - ./data/hub:/data
-    # 默认仅暴露在 1panel-network 内网供 OpenResty 反代
-    # 如需宿主机本地调试，可取消下面注释：
-    # ports:
-    #   - "127.0.0.1:18080:8080"
     networks:
       - 1panel-network
     depends_on:
@@ -41,10 +41,7 @@ services:
     image: n0computer/iroh-relay:latest
     container_name: anysend-iroh-relay
     restart: unless-stopped
-    command: ["-c", "/etc/iroh-relay/config.toml"]
-    volumes:
-      - ./iroh-relay/config.toml:/etc/iroh-relay/config.toml:ro
-    # 如需启用 QUIC 地址发现 (QAD/STUN)，请放开 UDP 3478 并在 config.toml 中开启
+    command: ["--dev"]
     ports:
       - "3478:3478/udp"
     networks:
@@ -57,8 +54,16 @@ services:
     command: ["serve"]
     environment:
       - TZ=${TZ:-Asia/Shanghai}
+      - NTFY_BASE_URL=${NTFY_PUBLIC_URL:-http://149.118.43.128:8081}
+      - NTFY_LISTEN_HTTP=:80
+      - NTFY_BEHIND_PROXY=true
+      - NTFY_CACHE_FILE=/var/cache/ntfy/cache.db
+      - NTFY_CACHE_DURATION=24h
+      - NTFY_AUTH_FILE=/var/cache/ntfy/auth.db
+      - NTFY_AUTH_DEFAULT_ACCESS=deny-all
+      - NTFY_ENABLE_LOGIN=true
+      - NTFY_WEB_ROOT=app
     volumes:
-      - ./ntfy/server.yml:/etc/ntfy/server.yml:ro
       - ./data/ntfy/cache:/var/cache/ntfy
     networks:
       - 1panel-network
