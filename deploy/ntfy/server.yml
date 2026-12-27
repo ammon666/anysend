@@ -1,0 +1,32 @@
+# ==============================================================================
+# 自建 ntfy 配置文件（适配中国大陆无 GMS 环境 + UnifiedPush）
+# 请将 base-url 替换为你实际的 ntfy HTTPS 域名
+# ==============================================================================
+
+base-url: "https://ntfy.example.com"
+listen-http: ":80"
+
+# 启用反向代理模式（1Panel OpenResty 在前面）
+behind-proxy: true
+
+# 消息缓存（设备短暂断网重连后不丢通知）
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "24h"
+
+# 附件缓存（如仅用于推送唤醒可保持较小值）
+attachment-cache-dir: "/var/cache/ntfy/attachments"
+attachment-total-size-limit: "200M"
+attachment-file-size-limit: "5M"
+attachment-expiry-duration: "6h"
+
+# 鉴权配置（强烈建议启用，避免公开 topic 被猜测）
+auth-file: "/var/cache/ntfy/auth.db"
+auth-default-access: "deny-all"
+
+# 仅面向中国大陆 Android / UnifiedPush 时无需 upstream-base-url（无需走 ntfy.sh/FCM）
+# 如果后续有人使用 iOS 客户端再取消注释：
+# upstream-base-url: "https://ntfy.sh"
+
+# 启用 Web 页面（可选：若不想暴露 Web UI 可改为 false）
+enable-login: true
+web-root: "app"

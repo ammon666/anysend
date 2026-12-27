@@ -1,0 +1,198 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserInfo {
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+    pub ntfy_topic: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub device_id: String,
+    pub user_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub public_key: String,
+    pub iroh_endpoint_id: Option<String>,
+    pub last_seen_at: i64,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectoryUser {
+    pub user_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+    pub online: bool,
+    pub devices: Vec<DeviceInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupInfo {
+    pub group_id: String,
+    pub name: String,
+    pub created_by: String,
+    pub member_user_ids: Vec<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RegisterDeviceRequest {
+    pub invite_code: String,
+    pub username: String,
+    pub display_name: Option<String>,
+    pub device_id: Option<String>,
+    pub device_name: String,
+    pub platform: String,
+    pub public_key: String,
+    pub iroh_endpoint_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RegisterDeviceResponse {
+    pub user: UserInfo,
+    pub device: DeviceInfo,
+    pub device_token: String,
+    pub relay_url: String,
+    pub ntfy_public_url: String,
+    pub ntfy_topic: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateInviteRequest {
+    pub max_uses: Option<i64>,
+    pub note: Option<String>,
+    pub expire_hours: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InviteInfo {
+    pub code: String,
+    pub max_uses: i64,
+    pub used_count: i64,
+    pub note: String,
+    pub expire_at: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateGroupRequest {
+    pub name: String,
+    pub member_user_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvelopePayload {
+    pub msg_id: String,
+    pub from_user_id: String,
+    pub from_device_id: String,
+    pub from_display_name: String,
+    pub to_user_id: Option<String>,
+    pub group_id: Option<String>,
+    /// "e2ee" | "plaintext_system"
+    pub envelope_mode: String,
+    /// "text" | "file_offer" | "webhook"
+    pub msg_type: String,
+    pub sender_pubkey: String,
+    pub wrapped_key: String,
+    pub nonce: String,
+    pub ciphertext: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SendMessageRequest {
+    pub msg_id: String,
+    pub to_device_id: String,
+    pub to_user_id: Option<String>,
+    pub group_id: Option<String>,
+    pub envelope_mode: Option<String>,
+    pub msg_type: Option<String>,
+    pub sender_pubkey: String,
+    pub wrapped_key: String,
+    pub nonce: String,
+    pub ciphertext: String,
+    /// 是否同时触发 ntfy 提醒（例如对方离线）
+    pub notify_hint: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AckMessagesRequest {
+    pub msg_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InitBlobRequest {
+    pub file_size: u64,
+    pub sha256: Option<String>,
+    pub target_device_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InitBlobResponse {
+    pub blob_id: String,
+    pub uploaded_size: u64,
+    pub expire_at: i64,
+    pub upload_url: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BlobStatusResponse {
+    pub blob_id: String,
+    pub file_size: u64,
+    pub uploaded_size: u64,
+    pub sha256: String,
+    pub ref_count: i64,
+    pub expire_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateWebhookRequest {
+    pub name: String,
+    /// "user" | "group" | "broadcast"
+    pub target_type: String,
+    pub target_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebhookInfo {
+    pub webhook_id: String,
+    pub name: String,
+    pub secret: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub enabled: bool,
+    pub invoke_url: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IncomingWebhookJson {
+    pub title: Option<String>,
+    pub message: Option<String>,
+    pub text: Option<String>,
+    pub level: Option<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ServerInfoResponse {
+    pub name: String,
+    pub version: String,
+    pub public_url: String,
+    pub relay_url: String,
+    pub ntfy_enabled: bool,
+    pub ntfy_public_url: String,
+    pub max_blob_size_mb: u64,
+    pub expire_days: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ErrorResponse {
+    pub error: String,
+}

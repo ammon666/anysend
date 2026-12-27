@@ -1,0 +1,27 @@
+# 1Panel OpenResty 反向代理配置示例：hub.example.com -> anysend-hub:8080
+# 在 1Panel -> 网站 -> 创建反向代理网站（代理地址 http://anysend-hub:8080）后，
+# 将下面的关键配置合并进 location / {} 中：
+
+location / {
+    proxy_pass http://anysend-hub:8080;
+    proxy_http_version 1.1;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    # WebSocket 实时通道必需
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+
+    # 大文件离线上传支持（按你的 MAX_BLOB_SIZE_MB 调整）
+    client_max_body_size 520m;
+    proxy_request_buffering off;
+    proxy_buffering off;
+
+    # 长连接超时
+    proxy_read_timeout 86400s;
+    proxy_send_timeout 86400s;
+    proxy_connect_timeout 60s;
+}

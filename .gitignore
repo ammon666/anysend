@@ -1,0 +1,18 @@
+# Rust / Server
+server/target/
+deploy/data/
+deploy/.env
+
+# Flutter / Client
+client/.dart_tool/
+client/.flutter-plugins-dependencies
+client/build/
+client/android/.gradle/
+client/android/local.properties
+client/windows/flutter/ephemeral/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

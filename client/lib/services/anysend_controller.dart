@@ -1,0 +1,720 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+import '../models/app_models.dart';
+import 'api_service.dart';
+import 'crypto_service.dart';
+import 'lan_service.dart';
+import 'storage_service.dart';
+import 'windows_integration_service.dart';
+import 'ws_service.dart';
+
+class AnysendController extends ChangeNotifier {
+  final StorageService storage = StorageService();
+  final ApiService api = ApiService();
+  final CryptoService crypto = CryptoService();
+  final WsService ws = WsService();
+  final LanService lan = LanService();
+  final WindowsIntegrationService winIpc = WindowsIntegrationService();
+  final Uuid _uuid = const Uuid();
+
+  ClientSession? session;
+  bool loading = true;
+  bool wsConnected = false;
+  List<DirectoryUser> directory = [];
+  List<GroupInfo> groups = [];
+  List<ChatMessage> messages = [];
+  final Set<String> _msgIds = {};
+  List<WebhookEndpoint> webhooks = [];
+  final List<String> pendingExternalFiles = [];
+  String? lastBannerNotice;
+
+  Future<void> init({List<String> initialFilePaths = const []}) async {
+    if (initialFilePaths.isNotEmpty) {
+      pendingExternalFiles.addAll(initialFilePaths);
+    }
+    session = await storage.loadSession();
+    messages = await storage.loadMessages();
+    _msgIds
+      ..clear()
+      ..addAll(messages.map((m) => m.msgId));
+    loading = false;
+    notifyListeners();
+
+    if (Platform.isWindows) {
+      await winIpc.startIpcServer((paths) {
+        enqueueExternalFiles(paths);
+      });
+    }
+
+    if (session != null) {
+      await _startServices();
+    }
+  }
+
+  void enqueueExternalFiles(List<String> paths) {
+    final valid = paths.where((p) => File(p).existsSync()).toList();
+    if (valid.isEmpty) return;
+    pendingExternalFiles.addAll(valid);
+    notifyListeners();
+  }
+
+  List<String> takePendingExternalFiles() {
+    final copy = List<String>.from(pendingExternalFiles);
+    pendingExternalFiles.clear();
+    return copy;
+  }
+
+  Future<void> registerAndLogin({
+    required String serverUrl,
+    required String inviteCode,
+    required String username,
+    required String displayName,
+    required String deviceName,
+  }) async {
+    final identity = await crypto.generateIdentity();
+    final platform = Platform.isAndroid
+        ? 'android'
+        : Platform.isWindows
+            ? 'windows'
+            : Platform.operatingSystem;
+    final deviceId = 'dev_${_uuid.v4().replaceAll('-', '').substring(0, 12)}';
+
+    final res = await api.registerDevice(
+      serverUrl: serverUrl,
+      inviteCode: inviteCode,
+      username: username,
+      displayName: displayName,
+      deviceId: deviceId,
+      deviceName: deviceName,
+      platform: platform,
+      publicKey: identity.publicKeyBase64,
+    );
+
+    final userJson = res['user'] as Map<String, dynamic>;
+    final devJson = res['device'] as Map<String, dynamic>;
+
+    session = ClientSession(
+      serverUrl: serverUrl.trim().replaceAll(RegExp(r'/+$'), ''),
+      userId: userJson['user_id'] as String,
+      username: userJson['username'] as String,
+      displayName: userJson['display_name'] as String,
+      role: userJson['role'] as String? ?? 'member',
+      deviceId: devJson['device_id'] as String,
+      deviceName: devJson['device_name'] as String,
+      platform: devJson['platform'] as String,
+      deviceToken: res['device_token'] as String,
+      publicKey: identity.publicKeyBase64,
+      privateKeySeed: identity.privateKeySeedBase64,
+      relayUrl: res['relay_url'] as String? ?? '',
+      ntfyPublicUrl: res['ntfy_public_url'] as String? ?? '',
+      ntfyTopic: res['ntfy_topic'] as String? ?? '',
+    );
+
+    await storage.saveSession(session!);
+    await _startServices();
+    notifyListeners();
+  }
+
+  Future<void> logout() async {
+    ws.dispose();
+    await lan.stop();
+    await storage.clearSession();
+    session = null;
+    directory = [];
+    groups = [];
+    webhooks = [];
+    wsConnected = false;
+    notifyListeners();
+  }
+
+  Future<void> _startServices() async {
+    final s = session;
+    if (s == null) return;
+
+    ws.onStatusChanged = (connected) {
+      wsConnected = connected;
+      if (connected) {
+        syncPendingMessages();
+      }
+      notifyListeners();
+    };
+    ws.onEvent = (event) {
+      final ev = event['event'] as String?;
+      if (ev == 'message' && event['payload'] is Map<String, dynamic>) {
+        _handleIncomingEnvelope(
+          event['payload'] as Map<String, dynamic>,
+          mode: TransportMode.onlineHub,
+          shouldAck: true,
+        );
+      } else if (ev == 'presence') {
+        refreshDirectory();
+      } else if (ev == 'welcome') {
+        syncPendingMessages();
+      }
+    };
+    ws.connect(s);
+
+    lan.onPeersChanged = () => notifyListeners();
+    lan.onDirectMessage = (data) {
+      _handleIncomingEnvelope(
+        data,
+        mode: TransportMode.lan,
+        shouldAck: false,
+      );
+    };
+    lan.onDirectFileReceived = (fileName, savedPath, meta) {
+      final msgId = meta['x-anysend-msgid'] ?? _uuid.v4();
+      final fromUserId = meta['x-anysend-from-user'] ?? '';
+      final fromDeviceId = meta['x-anysend-from-device'] ?? '';
+      final fromName = meta['x-anysend-from-name'] ?? '局域网设备';
+      final groupId = meta['x-anysend-group-id'];
+      final size = File(savedPath).lengthSync();
+      final convId = (groupId != null && groupId.isNotEmpty)
+          ? groupId
+          : fromUserId;
+      _appendMessageIfNew(
+        ChatMessage(
+          msgId: msgId,
+          conversationId: convId,
+          fromUserId: fromUserId,
+          fromDeviceId: fromDeviceId,
+          fromDisplayName: fromName,
+          isMine: false,
+          msgType: 'file_offer',
+          text: fileName,
+          fileOffer: FileOffer(
+            fileName: fileName,
+            fileSize: size,
+            sha256: meta['x-anysend-sha256'] ?? '',
+            localPath: savedPath,
+          ),
+          mode: TransportMode.lan,
+          status: 'received',
+          createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        ),
+      );
+    };
+    await lan.start(s);
+
+    await refreshDirectory();
+    await syncPendingMessages();
+    await refreshWebhooks();
+  }
+
+  Future<void> refreshDirectory() async {
+    final s = session;
+    if (s == null) return;
+    try {
+      directory = await api.fetchDirectory(s);
+      groups = await api.fetchGroups(s);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> refreshWebhooks() async {
+    final s = session;
+    if (s == null) return;
+    try {
+      webhooks = await api.fetchMyWebhooks(s);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> syncPendingMessages() async {
+    final s = session;
+    if (s == null) return;
+    try {
+      final list = await api.fetchPendingMessages(s);
+      final ackIds = <String>[];
+      for (final env in list) {
+        await _handleIncomingEnvelope(
+          env,
+          mode: TransportMode.offlineQueued,
+          shouldAck: false,
+        );
+        final id = env['msg_id'] as String?;
+        if (id != null) ackIds.add(id);
+      }
+      if (ackIds.isNotEmpty) {
+        await api.ackMessages(s, ackIds);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _handleIncomingEnvelope(
+    Map<String, dynamic> env, {
+    required TransportMode mode,
+    required bool shouldAck,
+  }) async {
+    final s = session;
+    if (s == null) return;
+
+    final msgId = env['msg_id'] as String? ?? _uuid.v4();
+    if (_msgIds.contains(msgId)) {
+      if (shouldAck) {
+        unawaited(api.ackMessages(s, [msgId]));
+      }
+      return;
+    }
+
+    final envelopeMode = env['envelope_mode'] as String? ?? 'e2ee';
+    final msgType = env['msg_type'] as String? ?? 'text';
+    final fromUserId = env['from_user_id'] as String? ?? '';
+    final fromDeviceId = env['from_device_id'] as String? ?? '';
+    final fromDisplayName = env['from_display_name'] as String? ?? 'Unknown';
+    final groupId = env['group_id'] as String?;
+    final createdAt = (env['created_at'] as num?)?.toInt() ??
+        (DateTime.now().millisecondsSinceEpoch ~/ 1000);
+
+    String plaintext;
+    if (envelopeMode == 'plaintext_system' || msgType == 'webhook') {
+      plaintext = env['ciphertext'] as String? ?? '';
+    } else {
+      try {
+        plaintext = await crypto.decryptFromSender(
+          recipientPrivateKeySeedBase64: s.privateKeySeed,
+          senderPublicKeyBase64: env['sender_pubkey'] as String,
+          wrappedKeyBase64: env['wrapped_key'] as String,
+          nonceBase64: env['nonce'] as String,
+          ciphertextWithMacBase64: env['ciphertext'] as String,
+        );
+      } catch (e) {
+        plaintext = '[解密失败: $e]';
+      }
+    }
+
+    FileOffer? fileOffer;
+    String displayText = plaintext;
+    TransportMode finalMode = mode;
+
+    if (msgType == 'file_offer') {
+      try {
+        final j = jsonDecode(plaintext) as Map<String, dynamic>;
+        fileOffer = FileOffer.fromJson(j);
+        displayText = fileOffer.fileName;
+      } catch (_) {}
+    } else if (msgType == 'webhook') {
+      finalMode = TransportMode.webhook;
+      try {
+        final j = jsonDecode(plaintext) as Map<String, dynamic>;
+        final title = j['title'] as String? ?? 'Webhook';
+        final msg = j['message'] as String? ?? '';
+        displayText = '[$title]\n$msg';
+      } catch (_) {}
+    }
+
+    final convId = msgType == 'webhook'
+        ? (groupId != null && groupId.isNotEmpty ? groupId : 'webhook')
+        : (groupId != null && groupId.isNotEmpty ? groupId : fromUserId);
+
+    _appendMessageIfNew(
+      ChatMessage(
+        msgId: msgId,
+        conversationId: convId,
+        fromUserId: fromUserId,
+        fromDeviceId: fromDeviceId,
+        fromDisplayName: fromDisplayName,
+        isMine: false,
+        msgType: msgType,
+        text: displayText,
+        fileOffer: fileOffer,
+        mode: finalMode,
+        status: 'received',
+        createdAt: createdAt,
+      ),
+    );
+
+    if (shouldAck) {
+      unawaited(api.ackMessages(s, [msgId]));
+    }
+  }
+
+  void _appendMessageIfNew(ChatMessage msg) {
+    if (_msgIds.contains(msg.msgId)) return;
+    _msgIds.add(msg.msgId);
+    messages.add(msg);
+    messages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    storage.saveMessages(messages);
+    if (!msg.isMine) {
+      lastBannerNotice = '${msg.fromDisplayName}: ${msg.text}';
+    }
+    notifyListeners();
+  }
+
+  void _updateMessageStatus(
+    String msgId, {
+    required String status,
+    TransportMode? mode,
+  }) {
+    final idx = messages.indexWhere((m) => m.msgId == msgId);
+    if (idx < 0) return;
+    messages[idx] = messages[idx].copyWith(status: status, mode: mode);
+    storage.saveMessages(messages);
+    notifyListeners();
+  }
+
+  List<ChatMessage> messagesFor(String conversationId) =>
+      messages.where((m) => m.conversationId == conversationId).toList();
+
+  bool hasFreshLanPeerForUser(String userId) {
+    return lan.peers.values.any((p) => p.userId == userId && p.isFresh);
+  }
+
+  /// 发送文本消息：自动按 局域网 -> Hub在线 -> 离线信箱 顺序降级
+  Future<void> sendTextMessage({
+    required String conversationId,
+    required String text,
+    String? targetUserId,
+    String? groupId,
+  }) async {
+    final s = session;
+    if (s == null || text.trim().isEmpty) return;
+    final trimmed = text.trim();
+    final msgId = _uuid.v4();
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+    _appendMessageIfNew(
+      ChatMessage(
+        msgId: msgId,
+        conversationId: conversationId,
+        fromUserId: s.userId,
+        fromDeviceId: s.deviceId,
+        fromDisplayName: s.displayName,
+        isMine: true,
+        msgType: 'text',
+        text: trimmed,
+        mode: TransportMode.onlineHub,
+        status: 'sending',
+        createdAt: now,
+      ),
+    );
+
+    final targetDevices = _resolveTargetDevices(
+      targetUserId: targetUserId,
+      groupId: groupId,
+    );
+    if (targetDevices.isEmpty) {
+      _updateMessageStatus(msgId, status: 'failed');
+      return;
+    }
+
+    var anyLan = false;
+    var anyOnlineHub = false;
+    var anyOffline = false;
+    var anyFailed = false;
+
+    for (final dev in targetDevices) {
+      try {
+        final enc = await crypto.encryptForRecipient(
+          plaintext: trimmed,
+          senderPrivateKeySeedBase64: s.privateKeySeed,
+          senderPublicKeyBase64: s.publicKey,
+          recipientPublicKeyBase64: dev.publicKey,
+        );
+
+        final envelopeMap = {
+          'msg_id': msgId,
+          'from_user_id': s.userId,
+          'from_device_id': s.deviceId,
+          'from_display_name': s.displayName,
+          'to_user_id': ?targetUserId,
+          'group_id': ?groupId,
+          'envelope_mode': 'e2ee',
+          'msg_type': 'text',
+          'sender_pubkey': enc.senderPubkey,
+          'wrapped_key': enc.wrappedKey,
+          'nonce': enc.nonce,
+          'ciphertext': enc.ciphertext,
+          'created_at': now,
+        };
+
+        // 1. 优先尝试局域网直连
+        final lanPeer = lan.findFreshPeerByDeviceId(dev.deviceId);
+        if (lanPeer != null) {
+          final ok = await lan.sendDirectMessage(lanPeer, envelopeMap);
+          if (ok) {
+            anyLan = true;
+            continue;
+          }
+        }
+
+        // 2. 走 Hub（在线实时转发；若对方不在线则服务端自动存入离线信箱 + 触发 ntfy）
+        final res = await api.sendEnvelope(
+          s,
+          msgId: msgId,
+          toDeviceId: dev.deviceId,
+          toUserId: targetUserId,
+          groupId: groupId,
+          msgType: 'text',
+          senderPubkey: enc.senderPubkey,
+          wrappedKey: enc.wrappedKey,
+          nonce: enc.nonce,
+          ciphertext: enc.ciphertext,
+        );
+        if (res['delivered_ws'] == true) {
+          anyOnlineHub = true;
+        } else {
+          anyOffline = true;
+        }
+      } catch (_) {
+        anyFailed = true;
+      }
+    }
+
+    if (anyLan) {
+      _updateMessageStatus(msgId, status: 'sent', mode: TransportMode.lan);
+    } else if (anyOnlineHub) {
+      _updateMessageStatus(
+        msgId,
+        status: 'sent',
+        mode: TransportMode.onlineHub,
+      );
+    } else if (anyOffline) {
+      _updateMessageStatus(
+        msgId,
+        status: 'queued_offline',
+        mode: TransportMode.offlineQueued,
+      );
+    } else if (anyFailed) {
+      _updateMessageStatus(msgId, status: 'failed');
+    }
+  }
+
+  /// 发送文件：同局域网直传，离线/跨网自动端到端加密分块上传 Hub 缓存
+  Future<void> sendFile({
+    required String conversationId,
+    required String filePath,
+    required String fileName,
+    String? targetUserId,
+    String? groupId,
+  }) async {
+    final s = session;
+    if (s == null) return;
+    final file = File(filePath);
+    if (!file.existsSync()) return;
+
+    final plainBytes = await file.readAsBytes();
+    final sha256Hex = await crypto.sha256Hex(plainBytes);
+    final msgId = _uuid.v4();
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+    _appendMessageIfNew(
+      ChatMessage(
+        msgId: msgId,
+        conversationId: conversationId,
+        fromUserId: s.userId,
+        fromDeviceId: s.deviceId,
+        fromDisplayName: s.displayName,
+        isMine: true,
+        msgType: 'file_offer',
+        text: fileName,
+        fileOffer: FileOffer(
+          fileName: fileName,
+          fileSize: plainBytes.length,
+          sha256: sha256Hex,
+          localPath: filePath,
+        ),
+        mode: TransportMode.onlineHub,
+        status: 'sending',
+        createdAt: now,
+      ),
+    );
+
+    final targetDevices = _resolveTargetDevices(
+      targetUserId: targetUserId,
+      groupId: groupId,
+    );
+    if (targetDevices.isEmpty) {
+      _updateMessageStatus(msgId, status: 'failed');
+      return;
+    }
+
+    // 分离局域网可达设备与需要走 Hub 离线/跨网的设备
+    final hubTargets = <DeviceInfo>[];
+    var anyLan = false;
+
+    for (final dev in targetDevices) {
+      final lanPeer = lan.findFreshPeerByDeviceId(dev.deviceId);
+      if (lanPeer != null) {
+        final ok = await lan.sendDirectFile(
+          lanPeer,
+          fileName: fileName,
+          bytes: plainBytes,
+          metaHeaders: {
+            'x-anysend-msgid': Uri.encodeComponent(msgId),
+            'x-anysend-from-user': Uri.encodeComponent(s.userId),
+            'x-anysend-from-device': Uri.encodeComponent(s.deviceId),
+            'x-anysend-from-name': Uri.encodeComponent(s.displayName),
+            if (groupId != null)
+              'x-anysend-group-id': Uri.encodeComponent(groupId),
+            'x-anysend-sha256': sha256Hex,
+          },
+        );
+        if (ok) {
+          anyLan = true;
+          continue;
+        }
+      }
+      hubTargets.add(dev);
+    }
+
+    var anyOnlineHub = false;
+    var anyOffline = false;
+
+    if (hubTargets.isNotEmpty) {
+      try {
+        // 只需加密并上传 1 份密文到 Hub（引用计数 = hubTargets.length）
+        final fileKey = crypto.generateFileKeyBase64();
+        final encryptedBytes = await crypto.encryptFileBytes(plainBytes, fileKey);
+        final blobId = await api.uploadEncryptedBlob(
+          s,
+          encryptedBytes: encryptedBytes,
+          sha256Hex: sha256Hex,
+          targetDeviceIds: hubTargets.map((d) => d.deviceId).toList(),
+        );
+
+        final offerJson = jsonEncode(
+          FileOffer(
+            fileName: fileName,
+            fileSize: plainBytes.length,
+            sha256: sha256Hex,
+            blobId: blobId,
+            fileKeyBase64: fileKey,
+          ).toJson(),
+        );
+
+        for (final dev in hubTargets) {
+          final enc = await crypto.encryptForRecipient(
+            plaintext: offerJson,
+            senderPrivateKeySeedBase64: s.privateKeySeed,
+            senderPublicKeyBase64: s.publicKey,
+            recipientPublicKeyBase64: dev.publicKey,
+          );
+          final res = await api.sendEnvelope(
+            s,
+            msgId: msgId,
+            toDeviceId: dev.deviceId,
+            toUserId: targetUserId,
+            groupId: groupId,
+            msgType: 'file_offer',
+            senderPubkey: enc.senderPubkey,
+            wrappedKey: enc.wrappedKey,
+            nonce: enc.nonce,
+            ciphertext: enc.ciphertext,
+            notifyHint: '发来文件：$fileName',
+          );
+          if (res['delivered_ws'] == true) {
+            anyOnlineHub = true;
+          } else {
+            anyOffline = true;
+          }
+        }
+      } catch (_) {
+        if (!anyLan) {
+          _updateMessageStatus(msgId, status: 'failed');
+          return;
+        }
+      }
+    }
+
+    if (anyLan && hubTargets.isEmpty) {
+      _updateMessageStatus(msgId, status: 'sent', mode: TransportMode.lan);
+    } else if (anyOnlineHub) {
+      _updateMessageStatus(
+        msgId,
+        status: 'sent',
+        mode: TransportMode.onlineHub,
+      );
+    } else if (anyOffline) {
+      _updateMessageStatus(
+        msgId,
+        status: 'queued_offline',
+        mode: TransportMode.offlineQueued,
+      );
+    } else {
+      _updateMessageStatus(msgId, status: 'sent', mode: TransportMode.lan);
+    }
+  }
+
+  /// 下载并解密来自 Hub 的离线文件，成功后 ACK 让服务端清理引用计数
+  Future<String> downloadAndDecryptOfflineFile(ChatMessage msg) async {
+    final s = session;
+    final offer = msg.fileOffer;
+    if (s == null || offer == null || offer.blobId == null || offer.fileKeyBase64 == null) {
+      throw Exception('缺少离线文件下载信息');
+    }
+
+    final encBytes = await api.downloadEncryptedBlob(s, offer.blobId!);
+    final plainBytes = await crypto.decryptFileBytes(encBytes, offer.fileKeyBase64!);
+
+    final dir = await getApplicationDocumentsDirectory();
+    final saveDir = Directory(p.join(dir.path, 'Anysend'));
+    if (!saveDir.existsSync()) {
+      saveDir.createSync(recursive: true);
+    }
+    final safeName = p.basename(offer.fileName);
+    final savePath = p.join(
+      saveDir.path,
+      '${DateTime.now().millisecondsSinceEpoch}_$safeName',
+    );
+    await File(savePath).writeAsBytes(plainBytes);
+    await api.ackBlob(s, offer.blobId!);
+
+    final idx = messages.indexWhere((m) => m.msgId == msg.msgId);
+    if (idx >= 0) {
+      messages[idx] = messages[idx].copyWith(
+        fileOffer: FileOffer(
+          fileName: offer.fileName,
+          fileSize: offer.fileSize,
+          sha256: offer.sha256,
+          blobId: offer.blobId,
+          fileKeyBase64: offer.fileKeyBase64,
+          localPath: savePath,
+        ),
+      );
+      await storage.saveMessages(messages);
+      notifyListeners();
+    }
+    return savePath;
+  }
+
+  List<DeviceInfo> _resolveTargetDevices({
+    String? targetUserId,
+    String? groupId,
+  }) {
+    final s = session;
+    if (s == null) return [];
+    if (groupId != null) {
+      final grp = groups.where((g) => g.groupId == groupId).firstOrNull;
+      if (grp == null) return [];
+      final out = <DeviceInfo>[];
+      for (final uid in grp.memberUserIds) {
+        final u = directory.where((x) => x.userId == uid).firstOrNull;
+        if (u == null) continue;
+        for (final d in u.devices) {
+          if (d.deviceId != s.deviceId) out.add(d);
+        }
+      }
+      return out;
+    }
+    if (targetUserId != null) {
+      final u = directory.where((x) => x.userId == targetUserId).firstOrNull;
+      if (u == null) return [];
+      return u.devices.where((d) => d.deviceId != s.deviceId).toList();
+    }
+    return [];
+  }
+
+  @override
+  void dispose() {
+    ws.dispose();
+    lan.stop();
+    winIpc.stop();
+    super.dispose();
+  }
+}

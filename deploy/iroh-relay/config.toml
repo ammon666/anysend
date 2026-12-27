@@ -1,0 +1,15 @@
+# ==============================================================================
+# iroh-relay 配置文件（运行于 1Panel OpenResty 反代之后）
+# 注意：不要添加 [tls] 配置段，由 1Panel OpenResty 负责 HTTPS/TLS 终结
+# ==============================================================================
+
+enable_relay = true
+http_bind_addr = "[::]:3340"
+
+# 可选：开启 QUIC 地址发现（配合 docker-compose 中的 3478/udp）
+enable_quic_addr_discovery = false
+
+# 建议生产环境改为共享密钥限制，防止陌生人免费蹭中继流量
+# access = "everyone"
+[access]
+shared_token = ["change-me-relay-shared-token"]
