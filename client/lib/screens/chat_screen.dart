@@ -65,6 +65,12 @@ class _ChatScreenState extends State<ChatScreen> {
       targetUserId: widget.targetUserId,
       groupId: widget.groupId,
     );
+    final reason = widget.controller.lastSendBlockReason;
+    if (reason != null && mounted) {
+      widget.controller.lastSendBlockReason = null;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(reason)));
+    }
     _scrollToBottom();
   }
 
@@ -83,6 +89,12 @@ class _ChatScreenState extends State<ChatScreen> {
         targetUserId: widget.targetUserId,
         groupId: widget.groupId,
       );
+      final reason = widget.controller.lastSendBlockReason;
+      if (reason != null && mounted) {
+        widget.controller.lastSendBlockReason = null;
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(reason)));
+      }
       _scrollToBottom();
     } finally {
       if (mounted) setState(() => _sendingFile = false);

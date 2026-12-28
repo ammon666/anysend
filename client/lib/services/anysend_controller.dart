@@ -380,6 +380,8 @@ class AnysendController extends ChangeNotifier {
         mode: TransportMode.offlineQueued,
       );
     } else if (state.anyFailed) {
+      lastSendBlockReason = '发送失败：所有通道都不可达，请检查网络或服务器连接';
+      notifyListeners();
       _updateMessageStatus(msgId, status: 'failed');
     }
   }
@@ -621,6 +623,9 @@ class AnysendController extends ChangeNotifier {
     return lan.peers.values.any((p) => p.userId == userId && p.isFresh);
   }
 
+  /// 最近一次发送被阻断的原因（供界面弹出提示，读后由界面清除）
+  String? lastSendBlockReason;
+
   /// 发送文本消息：自动按 局域网 -> Hub在线 -> 离线信箱 顺序降级
   Future<void> sendTextMessage({
     required String conversationId,
@@ -655,6 +660,8 @@ class AnysendController extends ChangeNotifier {
       groupId: groupId,
     );
     if (targetDevices.isEmpty) {
+      lastSendBlockReason = '对方没有可接收消息的设备（对方还没绑定设备，或只有你当前这台）';
+      notifyListeners();
       _updateMessageStatus(msgId, status: 'failed');
       return;
     }
@@ -796,6 +803,8 @@ class AnysendController extends ChangeNotifier {
       groupId: groupId,
     );
     if (targetDevices.isEmpty) {
+      lastSendBlockReason = '对方没有可接收消息的设备（对方还没绑定设备，或只有你当前这台）';
+      notifyListeners();
       _updateMessageStatus(msgId, status: 'failed');
       return;
     }
