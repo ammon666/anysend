@@ -8,8 +8,6 @@ pub struct AppConfig {
     pub db_path: PathBuf,
     pub blob_dir: PathBuf,
     pub admin_token: String,
-    pub admin_username: String,
-    pub admin_display_name: String,
     pub public_url: String,
     pub relay_url: String,
     pub ntfy_enabled: bool,
@@ -54,8 +52,6 @@ impl AppConfig {
             db_path,
             blob_dir,
             admin_token: env::var("ADMIN_TOKEN").unwrap_or_else(|_| "change-me-admin-token".into()),
-            admin_username: env::var("ADMIN_USERNAME").unwrap_or_else(|_| "admin".into()),
-            admin_display_name: env::var("ADMIN_DISPLAY_NAME").unwrap_or_else(|_| "Admin".into()),
             public_url: env::var("PUBLIC_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:8080".into())
                 .trim_end_matches('/')

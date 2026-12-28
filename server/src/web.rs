@@ -1,0 +1,506 @@
+// ============================== 网页与账号 API ==============================
+// /register（邀请码注册）、/user（个人中心：登录、改用户名/密码、设备管理、绑定 Token）
+// ADMIN_TOKEN 不参与注册/绑定：注册只认数据库邀请码，绑定只认 binding_tokens。
+use crate::auth::{
+    api_err, clear_cookie_header, cookie_header, issue_user_session, require_device,
+    require_user_session, USER_SESSION_COOKIE, ApiError,
+};
+use crate::db;
+use crate::models::{
+    BindDeviceRequest, BindDeviceResponse, BindingTokenRow, ChangePasswordRequest,
+    ChangeUsernameRequest, CreateBindingTokenRequest, DeviceInfo, RenameDeviceRequest,
+    UserLoginRequest, UserInfo, WebRegisterRequest,
+};
+use crate::AppState;
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse, Redirect};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use chrono::Utc;
+use rusqlite::OptionalExtension;
+use serde_json::json;
+use uuid::Uuid;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/register", get(register_page))
+        .route("/user", get(user_page))
+        .route("/api/v1/web/register", post(web_register))
+        .route("/api/v1/auth/login", post(user_login))
+        .route("/api/v1/auth/logout", post(user_logout))
+        .route("/api/v1/auth/me", get(user_me))
+        .route("/api/v1/auth/bind", post(bind_device))
+        .route(
+            "/api/v1/user/username",
+            put(change_username),
+        )
+        .route("/api/v1/user/password", put(change_password))
+        .route(
+            "/api/v1/user/devices/{device_id}",
+            put(rename_my_device).delete(unbind_my_device),
+        )
+        .route(
+            "/api/v1/user/binding-tokens",
+            post(create_binding_token).get(list_binding_tokens),
+        )
+        .route(
+            "/api/v1/user/binding-tokens/{token_id}",
+            delete(revoke_binding_token),
+        )
+}
+
+// ------------------------------ 页面 ------------------------------
+
+async fn register_page() -> Html<&'static str> {
+    Html(include_str!("register.html"))
+}
+
+async fn user_page() -> Html<&'static str> {
+    Html(include_str!("user.html"))
+}
+
+// ------------------------------ 注册 / 登录 ------------------------------
+
+fn validate_username(username: &str) -> Result<String, ApiError> {
+    let name = username.trim().to_lowercase();
+    if name.len() < 2 || name.len() > 32 {
+        return Err(api_err(StatusCode::BAD_REQUEST, "用户名长度需在 2~32 之间"));
+    }
+    if !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "用户名只能包含小写字母、数字和下划线",
+        ));
+    }
+    Ok(name)
+}
+
+fn validate_password(password: &str) -> Result<(), ApiError> {
+    if password.len() < 6 {
+        return Err(api_err(StatusCode::BAD_REQUEST, "密码至少 6 位"));
+    }
+    if password.len() > 128 {
+        return Err(api_err(StatusCode::BAD_REQUEST, "密码最长 128 位"));
+    }
+    Ok(())
+}
+
+async fn web_register(
+    State(state): State<AppState>,
+    Json(req): Json<WebRegisterRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let username = validate_username(&req.username)?;
+    validate_password(&req.password)?;
+    let code = req.invite_code.trim().to_string();
+    if code.is_empty() {
+        return Err(api_err(StatusCode::BAD_REQUEST, "邀请码必填"));
+    }
+
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+
+    if crate::admin::registration_closed(&conn) {
+        return Err(api_err(StatusCode::FORBIDDEN, "服务器已关闭新用户注册"));
+    }
+
+    // 注册只认数据库邀请码；ADMIN_TOKEN 在这里只是普通字符串，绝不会命中
+    let consumed = db::consume_invite(&conn, &code)
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => {
+                api_err(StatusCode::FORBIDDEN, "邀请码无效")
+            }
+            other => api_err(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
+        })?;
+    if !consumed {
+        return Err(api_err(StatusCode::FORBIDDEN, "邀请码无效、已过期或使用次数已满"));
+    }
+
+    if db::get_user_by_username(&conn, &username)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .is_some()
+    {
+        return Err(api_err(StatusCode::CONFLICT, "用户名已被占用"));
+    }
+
+    let password_hash = db::hash_password(&req.password);
+    let user = db::create_user(&conn, &username, &password_hash)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    tracing::info!("新用户注册成功: {} ({})", user.username, user.user_id);
+    Ok(Json(json!({ "ok": true, "user": user })))
+}
+
+async fn user_login(
+    State(state): State<AppState>,
+    Json(req): Json<UserLoginRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let username = req.username.trim().to_lowercase();
+    let pair = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::get_user_with_password(&conn, &username)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
+    let (user, stored_hash) = pair
+        .filter(|(_, hash)| db::verify_password(&req.password, hash))
+        .ok_or_else(|| api_err(StatusCode::FORBIDDEN, "用户名或密码错误"))?;
+    let cookie = issue_user_session(&state.config, &user.user_id)?;
+    let mut resp = (StatusCode::OK, Json(json!({ "ok": true, "user": user }))).into_response();
+    if let Ok(v) = header::HeaderValue::from_str(&cookie_header(
+        USER_SESSION_COOKIE,
+        &cookie,
+        24 * 3600,
+    )) {
+        resp.headers_mut().append(header::SET_COOKIE, v);
+    }
+    Ok(resp)
+}
+
+async fn user_logout() -> impl IntoResponse {
+    let mut resp = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+    if let Ok(v) = header::HeaderValue::from_str(&clear_cookie_header(USER_SESSION_COOKIE)) {
+        resp.headers_mut().append(header::SET_COOKIE, v);
+    }
+    resp
+}
+
+async fn user_me(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let user = require_user_session(&headers, &state)?;
+    let devices = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::list_devices_for_user(&conn, &user.user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
+    let online_set: Vec<String> = state.presence.online_device_ids().await;
+    let devices: Vec<DeviceInfo> = devices
+        .into_iter()
+        .map(|mut d| {
+            d.online = online_set.iter().any(|id| id == &d.device_id);
+            d
+        })
+        .collect();
+    Ok(Json(json!({ "user": user, "devices": devices })))
+}
+
+// ------------------------------ 绑定 Token ------------------------------
+
+/// 客户端唯一注册通道：粘贴绑定 Token → 解析服务地址 → POST 本接口核验并建设备
+async fn bind_device(
+    State(state): State<AppState>,
+    Json(req): Json<BindDeviceRequest>,
+) -> Result<Json<BindDeviceResponse>, ApiError> {
+    let token = req.binding_token.trim();
+    if token.is_empty() {
+        return Err(api_err(StatusCode::BAD_REQUEST, "绑定 Token 不能为空"));
+    }
+    if req.public_key.trim().is_empty() {
+        return Err(api_err(StatusCode::BAD_REQUEST, "缺少设备公钥"));
+    }
+
+    let token_hash = db::hash_token(token);
+    let (user_id, bound_device_name) = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::get_valid_binding_token(&conn, &token_hash)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or_else(|| api_err(StatusCode::FORBIDDEN, "绑定 Token 无效、已使用或已过期"))?
+    };
+
+    // 优先用客户端携带的设备名，否则用生成 Token 时登记的名字
+    let device_name = req
+        .device_name
+        .as_ref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&bound_device_name)
+        .to_string();
+
+    let user = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::get_user_by_id(&conn, &user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or_else(|| api_err(StatusCode::FORBIDDEN, "绑定 Token 所属用户不存在"))?
+    };
+
+    // 事务：核验到「标记已使用 + 创建设备」原子完成，Token 严格一次性
+    let (device, device_token) = {
+        let mut conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        db::mark_binding_token_used(&tx, &token_hash)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let device_token = format!("ast_{}", Uuid::new_v4().simple());
+        let device = db::bind_device(
+            &tx,
+            &user.user_id,
+            &device_name,
+            req.platform.trim().to_lowercase().as_str(),
+            req.public_key.trim(),
+            req.iroh_endpoint_id.as_deref(),
+            &db::hash_token(&device_token),
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::SqliteFailure(err, _)
+                if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                api_err(StatusCode::CONFLICT, "设备名与已有设备重复，请换一个名字")
+            }
+            other => api_err(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
+        })?;
+        tx.commit()
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        (device, device_token)
+    };
+    tracing::info!(
+        "设备绑定成功: user={} device={} ({})",
+        user.username,
+        device.device_name,
+        device.device_id
+    );
+
+    Ok(Json(BindDeviceResponse {
+        ntfy_topic: user.ntfy_topic.clone(),
+        user,
+        device,
+        device_token,
+        relay_url: state.config.relay_url.clone(),
+        ntfy_public_url: state.config.ntfy_public_url.clone(),
+    }))
+}
+
+/// 返回 { token, info }：完整 Token 只在此刻返回一次
+async fn create_binding_token(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(req): Json<CreateBindingTokenRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let user = require_user_session(&headers, &state)?;
+    let device_name = req.device_name.trim().to_string();
+    if device_name.is_empty() || device_name.len() > 64 {
+        return Err(api_err(StatusCode::BAD_REQUEST, "设备名需在 1~64 字之间"));
+    }
+
+    // 设备名需未被该用户现有设备占用
+    let dup = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::list_devices_for_user(&conn, &user.user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .into_iter()
+            .any(|d| d.device_name == device_name)
+    };
+    if dup {
+        return Err(api_err(StatusCode::CONFLICT, "设备名与已有设备重复，请换一个名字"));
+    }
+
+    let token_id = db::new_binding_token_id();
+    let token = format!("abt_{}", Uuid::new_v4().simple());
+    let now = Utc::now().timestamp();
+    let expire_at = now + 24 * 3600;
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::insert_binding_token(
+            &conn,
+            &token_id,
+            &db::hash_token(&token),
+            &user.user_id,
+            &device_name,
+            expire_at,
+        )
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+
+    Ok(Json(json!({
+        "token": token,
+        "info": {
+            "token_id": token_id,
+            "device_name": device_name,
+            "expire_at": expire_at,
+            "created_at": now,
+        }
+    })))
+}
+
+async fn list_binding_tokens(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<Json<Vec<BindingTokenRow>>, ApiError> {
+    let user = require_user_session(&headers, &state)?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    let rows = db::list_binding_tokens(&conn, &user.user_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(rows))
+}
+
+async fn revoke_binding_token(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(token_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let user = require_user_session(&headers, &state)?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    let n = db::revoke_binding_token(&conn, &user.user_id, &token_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if n == 0 {
+        return Err(api_err(StatusCode::NOT_FOUND, "绑定 Token 不存在或已失效"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ------------------------------ 个人中心：资料 / 设备 ------------------------------
+
+async fn change_username(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(req): Json<ChangeUsernameRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let user = require_user_session(&headers, &state)?;
+    let username = validate_username(&req.username)?;
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        if db::get_user_by_username(&conn, &username)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map(|u| u.user_id != user.user_id)
+            .unwrap_or(false)
+        {
+            return Err(api_err(StatusCode::CONFLICT, "用户名已被占用"));
+        }
+        db::update_username(&conn, &user.user_id, &username)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    Ok(Json(json!({ "ok": true, "username": username })))
+}
+
+async fn change_password(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(req): Json<ChangePasswordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let user = require_user_session(&headers, &state)?;
+    validate_password(&req.new_password)?;
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        let stored = conn
+            .query_row(
+                "SELECT password_hash FROM users WHERE user_id = ?1",
+                rusqlite::params![user.user_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or_else(|| api_err(StatusCode::UNAUTHORIZED, "用户不存在"))?;
+        if !db::verify_password(&req.old_password, &stored) {
+            return Err(api_err(StatusCode::FORBIDDEN, "当前密码错误"));
+        }
+        db::update_password(&conn, &user.user_id, &db::hash_password(&req.new_password))
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn owned_device(
+    headers: &HeaderMap,
+    state: &AppState,
+    device_id: &str,
+) -> Result<UserInfo, ApiError> {
+    let user = require_user_session(headers, state)?;
+    let exists: Option<i64> = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        conn.query_row(
+            "SELECT 1 FROM devices WHERE device_id = ?1 AND user_id = ?2",
+            rusqlite::params![device_id, user.user_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
+    if exists.is_none() {
+        return Err(api_err(StatusCode::NOT_FOUND, "设备不存在或不属于你"));
+    }
+    Ok(user)
+}
+
+async fn rename_my_device(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(device_id): Path<String>,
+    Json(req): Json<RenameDeviceRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let user = owned_device(&headers, &state, &device_id)?;
+    let device_name = req.device_name.trim().to_string();
+    if device_name.is_empty() || device_name.len() > 64 {
+        return Err(api_err(StatusCode::BAD_REQUEST, "设备名需在 1~64 字之间"));
+    }
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    db::rename_device(&conn, &user.user_id, &device_id, &device_name)
+        .map_err(|e| match e {
+            rusqlite::Error::SqliteFailure(err, _)
+                if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                api_err(StatusCode::CONFLICT, "设备名与已有设备重复，请换一个名字")
+            }
+            other => api_err(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
+        })?;
+    Ok(Json(json!({ "ok": true, "device_id": device_id, "device_name": device_name })))
+}
+
+async fn unbind_my_device(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(device_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _user = owned_device(&headers, &state, &device_id)?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    let n = conn
+        .execute(
+            "DELETE FROM devices WHERE device_id = ?1",
+            rusqlite::params![device_id],
+        )
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "deleted": n })))
+}

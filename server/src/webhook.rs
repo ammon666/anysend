@@ -1,4 +1,4 @@
-use crate::auth::{api_err, require_admin_or_admin_device, require_device, ApiError};
+use crate::auth::{api_err, require_admin_session, require_device, ApiError};
 use crate::db;
 use crate::models::{CreateWebhookRequest, EnvelopePayload, IncomingWebhookJson, WebhookInfo};
 use crate::ntfy;
@@ -20,7 +20,7 @@ pub async fn create_webhook(
     State(state): State<AppState>,
     Json(req): Json<CreateWebhookRequest>,
 ) -> Result<Json<WebhookInfo>, ApiError> {
-    require_admin_or_admin_device(&headers, &state)?;
+    require_admin_session(&headers, &state.config)?;
 
     let target_type = req.target_type.trim().to_lowercase();
     if !matches!(target_type.as_str(), "user" | "group" | "broadcast") {
@@ -66,7 +66,7 @@ pub async fn list_webhooks(
     headers: HeaderMap,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<WebhookInfo>>, ApiError> {
-    require_admin_or_admin_device(&headers, &state)?;
+    require_admin_session(&headers, &state.config)?;
     let conn = state
         .db
         .lock()
@@ -87,9 +87,6 @@ pub async fn list_my_webhook_endpoints(
         .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
     let all = db::list_webhooks(&conn, &state.config.public_url)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("查询失败: {e}")))?;
-    if user.role == "admin" {
-        return Ok(Json(all));
-    }
     let filtered = all
         .into_iter()
         .filter(|w| w.target_type == "broadcast" || (w.target_type == "user" && w.target_id == user.user_id))
@@ -102,7 +99,7 @@ pub async fn delete_webhook(
     Path(webhook_id): Path<String>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_admin_or_admin_device(&headers, &state)?;
+    require_admin_session(&headers, &state.config)?;
     let conn = state
         .db
         .lock()

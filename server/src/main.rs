@@ -1,6 +1,8 @@
 mod admin;
 mod auth;
 mod blobs;
+mod jwt;
+mod web;
 mod config;
 mod db;
 mod models;
@@ -8,7 +10,7 @@ mod ntfy;
 mod webhook;
 mod ws;
 
-use auth::{api_err, require_admin_or_admin_device, require_device, ApiError};
+use auth::{api_err, require_device, ApiError};
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, patch, post, put};
@@ -16,9 +18,9 @@ use axum::{Json, Router};
 use chrono::Utc;
 use config::AppConfig;
 use models::{
-    AckMessagesRequest, CreateGroupRequest, CreateInviteRequest, DeviceInfo, DirectoryUser,
-    EnvelopePayload, GroupInfo, InviteInfo, RegisterDeviceRequest, RegisterDeviceResponse,
-    SendMessageRequest, ServerInfoResponse, UpdateEndpointRequest, UpdateGroupRequest,
+    AckMessagesRequest, CreateGroupRequest, DeviceInfo, DirectoryUser,
+    EnvelopePayload, GroupInfo, SendMessageRequest, ServerInfoResponse, UpdateEndpointRequest,
+    UpdateGroupRequest,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
@@ -82,8 +84,6 @@ async fn main() {
         .route("/health", get(health))
         .route("/api/v1/info", get(server_info))
         // 管理员 / 邀请码 / 注册
-        .route("/api/v1/admin/invites", post(create_invite).get(list_invites))
-        .route("/api/v1/auth/register", post(register_device))
         .route("/api/v1/me", get(get_me))
         // 目录与群聊
         .route("/api/v1/directory", get(get_directory))
@@ -125,6 +125,7 @@ async fn main() {
         .route("/ws", get(ws::ws_handler))
         // 管理后台（/admin 页面 + 管理 API）
         .merge(admin::router())
+        .merge(web::router())
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
@@ -152,196 +153,6 @@ async fn server_info(State(state): State<AppState>) -> Json<ServerInfoResponse> 
         max_blob_size_mb: state.config.max_blob_size_bytes / 1024 / 1024,
         expire_days: state.config.expire_secs / (24 * 3600),
     })
-}
-
-async fn create_invite(
-    headers: HeaderMap,
-    State(state): State<AppState>,
-    Json(req): Json<CreateInviteRequest>,
-) -> Result<Json<InviteInfo>, ApiError> {
-    require_admin_or_admin_device(&headers, &state)?;
-    let now = Utc::now().timestamp();
-    let max_uses = req.max_uses.unwrap_or(1).max(1);
-    let expire_hours = req.expire_hours.unwrap_or(72).max(1);
-    let expire_at = now + expire_hours * 3600;
-    let note = req.note.unwrap_or_default();
-    let code = format!("ANY-{}", &Uuid::new_v4().simple().to_string()[..8].to_uppercase());
-
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
-    conn.execute(
-        "INSERT INTO invite_codes (code, max_uses, used_count, note, expire_at, created_at)
-         VALUES (?1, ?2, 0, ?3, ?4, ?5)",
-        params![code, max_uses, note, expire_at, now],
-    )
-    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    Ok(Json(InviteInfo {
-        code,
-        max_uses,
-        used_count: 0,
-        note,
-        expire_at,
-        created_at: now,
-    }))
-}
-
-async fn list_invites(
-    headers: HeaderMap,
-    State(state): State<AppState>,
-) -> Result<Json<Vec<InviteInfo>>, ApiError> {
-    require_admin_or_admin_device(&headers, &state)?;
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
-    let list = db::list_invites(&conn)
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(list))
-}
-
-async fn register_device(
-    State(state): State<AppState>,
-    Json(req): Json<RegisterDeviceRequest>,
-) -> Result<Json<RegisterDeviceResponse>, ApiError> {
-    let username = req.username.trim().to_lowercase();
-    if username.is_empty() || username.len() > 32 {
-        return Err(api_err(StatusCode::BAD_REQUEST, "用户名长度需在 1~32 之间"));
-    }
-    if req.public_key.trim().is_empty() {
-        return Err(api_err(StatusCode::BAD_REQUEST, "缺少设备公钥"));
-    }
-
-    let now = Utc::now().timestamp();
-    let device_id = req
-        .device_id
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("dev_{}", &Uuid::new_v4().simple().to_string()[..12]));
-    let device_token = format!("ast_{}", Uuid::new_v4().simple());
-    let token_hash = db::hash_token(&device_token);
-
-    let (user, device) = {
-        let conn = state
-            .db
-            .lock()
-            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
-
-        // 校验邀请码（也支持直接填入 ADMIN_TOKEN 作为超级邀请码绑定管理员设备）
-        let is_admin_token = req.invite_code.trim() == state.config.admin_token;
-        if !is_admin_token {
-            let invite: Option<(i64, i64, i64)> = conn
-                .query_row(
-                    "SELECT max_uses, used_count, expire_at FROM invite_codes WHERE code = ?1",
-                    params![req.invite_code.trim()],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-            match invite {
-                Some((max_uses, used_count, expire_at)) => {
-                    if expire_at <= now {
-                        return Err(api_err(StatusCode::FORBIDDEN, "邀请码已过期"));
-                    }
-                    if used_count >= max_uses {
-                        return Err(api_err(StatusCode::FORBIDDEN, "邀请码使用次数已满"));
-                    }
-                    conn.execute(
-                        "UPDATE invite_codes SET used_count = used_count + 1 WHERE code = ?1",
-                        params![req.invite_code.trim()],
-                    )
-                    .ok();
-                }
-                None => return Err(api_err(StatusCode::FORBIDDEN, "邀请码无效")),
-            }
-        }
-
-        // 查找或创建用户
-        let user = match db::get_user_by_username(&conn, &username)
-            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        {
-            Some(u) => u,
-            None => {
-                // 管理后台可关闭新用户注册（已有用户添加新设备不受影响）
-                if admin::registration_closed(&conn) {
-                    return Err(api_err(StatusCode::FORBIDDEN, "服务器已关闭新用户注册"));
-                }
-                // 小规模实例限制：默认最多 50 人
-                let user_count: i64 = conn
-                    .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
-                    .unwrap_or(0);
-                if user_count >= 50 && !is_admin_token {
-                    return Err(api_err(StatusCode::FORBIDDEN, "用户数已达上限 (50)"));
-                }
-                let user_id = Uuid::new_v4().to_string();
-                let topic = format!("anysend-{}", &Uuid::new_v4().simple().to_string()[..16]);
-                let display_name = req
-                    .display_name
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| username.clone());
-                let role = if is_admin_token { "admin" } else { "member" };
-                conn.execute(
-                    "INSERT INTO users (user_id, username, display_name, role, ntfy_topic, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![user_id, username, display_name, role, topic, now],
-                )
-                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-                db::get_user_by_id(&conn, &user_id)
-                    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-                    .expect("刚创建的用户必然存在")
-            }
-        };
-
-        // 注册/覆盖设备
-        conn.execute(
-            "INSERT INTO devices (device_id, user_id, device_name, platform, public_key, iroh_endpoint_id, token_hash, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(device_id) DO UPDATE SET
-                user_id = excluded.user_id,
-                device_name = excluded.device_name,
-                platform = excluded.platform,
-                public_key = excluded.public_key,
-                iroh_endpoint_id = excluded.iroh_endpoint_id,
-                token_hash = excluded.token_hash,
-                last_seen_at = excluded.last_seen_at",
-            params![
-                device_id,
-                user.user_id,
-                req.device_name.trim(),
-                req.platform.trim().to_lowercase(),
-                req.public_key.trim(),
-                req.iroh_endpoint_id,
-                token_hash,
-                now
-            ],
-        )
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-        let device = DeviceInfo {
-            device_id,
-            user_id: user.user_id.clone(),
-            device_name: req.device_name.trim().to_string(),
-            platform: req.platform.trim().to_lowercase(),
-            public_key: req.public_key.trim().to_string(),
-            iroh_endpoint_id: req.iroh_endpoint_id,
-            last_seen_at: now,
-            online: false,
-        };
-        (user, device)
-    };
-
-    Ok(Json(RegisterDeviceResponse {
-        ntfy_topic: user.ntfy_topic.clone(),
-        user,
-        device,
-        device_token,
-        relay_url: state.config.relay_url.clone(),
-        ntfy_public_url: state.config.ntfy_public_url.clone(),
-    }))
 }
 
 async fn get_me(

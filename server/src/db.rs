@@ -1,5 +1,5 @@
 use crate::config::AppConfig;
-use crate::models::{DeviceInfo, EnvelopePayload, GroupInfo, InviteInfo, UserInfo, WebhookInfo};
+use crate::models::{BindingTokenRow, DeviceInfo, EnvelopePayload, GroupInfo, InviteInfo, UserInfo};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult};
 use sha2::{Digest, Sha256};
@@ -11,6 +11,32 @@ pub fn hash_token(token: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// 密码哈希：`salt$hash`（随机 16 字节盐，SHA-256）
+pub fn hash_password(password: &str) -> String {
+    let salt = Uuid::new_v4().as_bytes();
+    let mut hasher = Sha256::new();
+    hasher.update(salt);
+    hasher.update(b"$");
+    hasher.update(password.as_bytes());
+    format!("{}${}", hex::encode(salt), hex::encode(hasher.finalize()))
+}
+
+pub fn verify_password(password: &str, stored: &str) -> bool {
+    let Some((salt_hex, want)) = stored.split_once('$') else {
+        return false;
+    };
+    let Ok(salt) = hex::decode(salt_hex) else {
+        return false;
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(&salt);
+    hasher.update(b"$");
+    hasher.update(password.as_bytes());
+    hex::encode(hasher.finalize()) == want
+}
+
+/// v2 账号体系全新 schema。
+/// 不保留旧数据：检测到旧结构（users 仍有 display_name 列）时整库清空重建。
 pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
     std::fs::create_dir_all(&cfg.data_dir).ok();
     std::fs::create_dir_all(&cfg.blob_dir).ok();
@@ -20,13 +46,37 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
         "
         PRAGMA journal_mode = WAL;
         PRAGMA foreign_keys = ON;
+        ",
+    )?;
 
+    let needs_rebuild = old_schema_detected(&conn);
+    if needs_rebuild {
+        tracing::info!("检测到旧版数据库结构，按 v2 账号体系清空重建（不保留旧数据）");
+        conn.execute_batch(
+            "
+            PRAGMA foreign_keys = OFF;
+            DROP TABLE IF EXISTS blob_acks;
+            DROP TABLE IF EXISTS offline_blobs;
+            DROP TABLE IF EXISTS offline_messages;
+            DROP TABLE IF EXISTS group_members;
+            DROP TABLE IF EXISTS groups;
+            DROP TABLE IF EXISTS devices;
+            DROP TABLE IF EXISTS invite_codes;
+            DROP TABLE IF EXISTS binding_tokens;
+            DROP TABLE IF EXISTS webhooks;
+            DROP TABLE IF EXISTS settings;
+            DROP TABLE IF EXISTS users;
+            PRAGMA foreign_keys = ON;
+            ",
+        )?;
+    }
+
+    conn.execute_batch(
+        "
         CREATE TABLE IF NOT EXISTS users (
             user_id TEXT PRIMARY KEY,
-            username TEXT NOT NULL UNIQUE,
-            display_name TEXT NOT NULL,
-            role TEXT NOT NULL DEFAULT 'member',
-            ntfy_topic TEXT NOT NULL UNIQUE,
+            username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            password_hash TEXT NOT NULL,
             created_at INTEGER NOT NULL
         );
 
@@ -38,9 +88,13 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
             public_key TEXT NOT NULL,
             iroh_endpoint_id TEXT,
             token_hash TEXT NOT NULL UNIQUE,
+            disabled INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
             last_seen_at INTEGER NOT NULL,
             FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
         );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_user_name
+            ON devices(user_id, device_name);
 
         CREATE TABLE IF NOT EXISTS invite_codes (
             code TEXT PRIMARY KEY,
@@ -50,6 +104,19 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
             expire_at INTEGER NOT NULL,
             created_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS binding_tokens (
+            token_id TEXT PRIMARY KEY,
+            token_hash TEXT NOT NULL UNIQUE,
+            user_id TEXT NOT NULL,
+            device_name TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            expire_at INTEGER NOT NULL,
+            used_at INTEGER,
+            revoked_at INTEGER,
+            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_binding_tokens_user ON binding_tokens(user_id, created_at);
 
         CREATE TABLE IF NOT EXISTS groups (
             group_id TEXT PRIMARY KEY,
@@ -115,104 +182,79 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
             enabled INTEGER NOT NULL DEFAULT 1,
             created_at INTEGER NOT NULL
         );
-        ",
-    )?;
 
-    // 管理后台迁移：设备禁用标记 + 运行时配置表（幂等）
-    let has_disabled: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('devices') WHERE name = 'disabled'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    if has_disabled == 0 {
-        conn.execute(
-            "ALTER TABLE devices ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS settings (
+        CREATE TABLE IF NOT EXISTS settings (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
-        )",
-        [],
+        );
+        ",
     )?;
-
-    ensure_seed_data(&conn, cfg)?;
+    conn.pragma_update(None, "user_version", 2)?;
     Ok(conn)
 }
 
-fn ensure_seed_data(conn: &Connection, cfg: &AppConfig) -> SqlResult<()> {
-    let now = Utc::now().timestamp();
-    let existing_admin: Option<String> = conn
-        .query_row(
-            "SELECT user_id FROM users WHERE username = ?1",
-            params![cfg.admin_username],
-            |r| r.get(0),
-        )
-        .optional()?;
+/// 旧 schema 判定：users 存在 display_name 列（v2 已移除）
+fn old_schema_detected(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = 'display_name'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .unwrap_or(false)
+}
 
-    if existing_admin.is_none() {
-        let user_id = Uuid::new_v4().to_string();
-        let topic = format!("anysend-{}", &Uuid::new_v4().simple().to_string()[..16]);
-        conn.execute(
-            "INSERT INTO users (user_id, username, display_name, role, ntfy_topic, created_at)
-             VALUES (?1, ?2, ?3, 'admin', ?4, ?5)",
-            params![user_id, cfg.admin_username, cfg.admin_display_name, topic, now],
-        )?;
-        tracing::info!("已初始化管理员账号: {} (ntfy_topic={})", cfg.admin_username, topic);
-    }
+// ------------------------------ 用户 ------------------------------
 
-    let invite_count: i64 =
-        conn.query_row("SELECT COUNT(*) FROM invite_codes", [], |r| r.get(0))?;
-    if invite_count == 0 {
-        let code = format!("ANY-{}", &Uuid::new_v4().simple().to_string()[..8].to_uppercase());
-        conn.execute(
-            "INSERT INTO invite_codes (code, max_uses, used_count, note, expire_at, created_at)
-             VALUES (?1, 10, 0, '初始邀请码(最多10次)', ?2, ?3)",
-            params![code, now + 30 * 24 * 3600, now],
-        )?;
-        tracing::info!("已生成初始邀请码: {}", code);
-    }
-
-    Ok(())
+fn row_to_user(r: &rusqlite::Row<'_>) -> SqlResult<UserInfo> {
+    Ok(UserInfo {
+        user_id: r.get(0)?,
+        username: r.get(1)?,
+        display_name: r.get(1)?,
+        role: "member".to_string(),
+        ntfy_topic: r.get(2)?,
+        created_at: r.get(3)?,
+    })
 }
 
 pub fn get_user_by_id(conn: &Connection, user_id: &str) -> SqlResult<Option<UserInfo>> {
     conn.query_row(
-        "SELECT user_id, username, display_name, role, ntfy_topic, created_at
-         FROM users WHERE user_id = ?1",
+        "SELECT user_id, username, ntfy_topic, created_at FROM users WHERE user_id = ?1",
         params![user_id],
-        |r| {
-            Ok(UserInfo {
-                user_id: r.get(0)?,
-                username: r.get(1)?,
-                display_name: r.get(2)?,
-                role: r.get(3)?,
-                ntfy_topic: r.get(4)?,
-                created_at: r.get(5)?,
-            })
-        },
+        row_to_user,
     )
     .optional()
 }
 
 pub fn get_user_by_username(conn: &Connection, username: &str) -> SqlResult<Option<UserInfo>> {
     conn.query_row(
-        "SELECT user_id, username, display_name, role, ntfy_topic, created_at
+        "SELECT user_id, username, ntfy_topic, created_at FROM users WHERE username = ?1",
+        params![username],
+        row_to_user,
+    )
+    .optional()
+}
+
+pub fn get_user_with_password(
+    conn: &Connection,
+    username: &str,
+) -> SqlResult<Option<(UserInfo, String)>> {
+    conn.query_row(
+        "SELECT user_id, username, ntfy_topic, created_at, password_hash
          FROM users WHERE username = ?1",
         params![username],
         |r| {
-            Ok(UserInfo {
-                user_id: r.get(0)?,
-                username: r.get(1)?,
-                display_name: r.get(2)?,
-                role: r.get(3)?,
-                ntfy_topic: r.get(4)?,
-                created_at: r.get(5)?,
-            })
+            Ok((
+                UserInfo {
+                    user_id: r.get(0)?,
+                    username: r.get(1)?,
+                    display_name: r.get(1)?,
+                    role: "member".to_string(),
+                    ntfy_topic: r.get(2)?,
+                    created_at: r.get(3)?,
+                },
+                r.get(4)?,
+            ))
         },
     )
     .optional()
@@ -220,59 +262,78 @@ pub fn get_user_by_username(conn: &Connection, username: &str) -> SqlResult<Opti
 
 pub fn list_users(conn: &Connection) -> SqlResult<Vec<UserInfo>> {
     let mut stmt = conn.prepare(
-        "SELECT user_id, username, display_name, role, ntfy_topic, created_at
-         FROM users ORDER BY created_at ASC",
+        "SELECT user_id, username, ntfy_topic, created_at FROM users ORDER BY created_at ASC",
     )?;
-    let rows = stmt.query_map([], |r| {
-        Ok(UserInfo {
-            user_id: r.get(0)?,
-            username: r.get(1)?,
-            display_name: r.get(2)?,
-            role: r.get(3)?,
-            ntfy_topic: r.get(4)?,
-            created_at: r.get(5)?,
-        })
-    })?;
+    let rows = stmt.query_map([], row_to_user)?;
     rows.collect()
 }
 
-pub fn list_devices(conn: &Connection) -> SqlResult<Vec<DeviceInfo>> {
-    let mut stmt = conn.prepare(
-        "SELECT device_id, user_id, device_name, platform, public_key, iroh_endpoint_id, last_seen_at
-         FROM devices ORDER BY last_seen_at DESC",
+pub fn create_user(conn: &Connection, username: &str, password_hash: &str) -> SqlResult<UserInfo> {
+    let user_id = format!("u_{}", &Uuid::new_v4().simple().to_string()[..16]);
+    let topic = format!("anysend-{}", &Uuid::new_v4().simple().to_string()[..16]);
+    let now = Utc::now().timestamp();
+    conn.execute(
+        "INSERT INTO users (user_id, username, password_hash, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![user_id, username, password_hash, now],
     )?;
-    let rows = stmt.query_map([], |r| {
-        Ok(DeviceInfo {
-            device_id: r.get(0)?,
-            user_id: r.get(1)?,
-            device_name: r.get(2)?,
-            platform: r.get(3)?,
-            public_key: r.get(4)?,
-            iroh_endpoint_id: r.get(5)?,
-            last_seen_at: r.get(6)?,
-            online: false,
-        })
-    })?;
+    Ok(UserInfo {
+        user_id,
+        username: username.to_string(),
+        display_name: username.to_string(),
+        role: "member".to_string(),
+        ntfy_topic: topic,
+        created_at: now,
+    })
+}
+
+pub fn update_username(conn: &Connection, user_id: &str, username: &str) -> SqlResult<usize> {
+    conn.execute(
+        "UPDATE users SET username = ?1 WHERE user_id = ?2",
+        params![username, user_id],
+    )
+}
+
+pub fn update_password(conn: &Connection, user_id: &str, password_hash: &str) -> SqlResult<usize> {
+    conn.execute(
+        "UPDATE users SET password_hash = ?1 WHERE user_id = ?2",
+        params![password_hash, user_id],
+    )
+}
+
+// ------------------------------ 设备 ------------------------------
+
+fn row_to_device(r: &rusqlite::Row<'_>) -> SqlResult<DeviceInfo> {
+    Ok(DeviceInfo {
+        device_id: r.get(0)?,
+        user_id: r.get(1)?,
+        device_name: r.get(2)?,
+        platform: r.get(3)?,
+        public_key: r.get(4)?,
+        iroh_endpoint_id: r.get(5)?,
+        last_seen_at: r.get(6)?,
+        online: false,
+    })
+}
+
+const DEVICE_COLS: &str =
+    "device_id, user_id, device_name, platform, public_key, iroh_endpoint_id, last_seen_at";
+
+pub fn list_devices(conn: &Connection) -> SqlResult<Vec<DeviceInfo>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM devices ORDER BY last_seen_at DESC",
+        DEVICE_COLS
+    ))?;
+    let rows = stmt.query_map([], row_to_device)?;
     rows.collect()
 }
 
 pub fn list_devices_for_user(conn: &Connection, user_id: &str) -> SqlResult<Vec<DeviceInfo>> {
-    let mut stmt = conn.prepare(
-        "SELECT device_id, user_id, device_name, platform, public_key, iroh_endpoint_id, last_seen_at
-         FROM devices WHERE user_id = ?1 ORDER BY last_seen_at DESC",
-    )?;
-    let rows = stmt.query_map(params![user_id], |r| {
-        Ok(DeviceInfo {
-            device_id: r.get(0)?,
-            user_id: r.get(1)?,
-            device_name: r.get(2)?,
-            platform: r.get(3)?,
-            public_key: r.get(4)?,
-            iroh_endpoint_id: r.get(5)?,
-            last_seen_at: r.get(6)?,
-            online: false,
-        })
-    })?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM devices WHERE user_id = ?1 ORDER BY last_seen_at DESC",
+        DEVICE_COLS
+    ))?;
+    let rows = stmt.query_map(params![user_id], row_to_device)?;
     rows.collect()
 }
 
@@ -283,7 +344,7 @@ pub fn get_device_user_by_token(
     let hash = hash_token(token);
     conn.query_row(
         "SELECT d.device_id, d.user_id, d.device_name, d.platform, d.public_key, d.iroh_endpoint_id, d.last_seen_at,
-                u.user_id, u.username, u.display_name, u.role, u.ntfy_topic, u.created_at
+                u.user_id, u.username, u.ntfy_topic, u.created_at
          FROM devices d
          JOIN users u ON d.user_id = u.user_id
          WHERE d.token_hash = ?1 AND d.disabled = 0",
@@ -303,15 +364,51 @@ pub fn get_device_user_by_token(
                 UserInfo {
                     user_id: r.get(7)?,
                     username: r.get(8)?,
-                    display_name: r.get(9)?,
-                    role: r.get(10)?,
-                    ntfy_topic: r.get(11)?,
-                    created_at: r.get(12)?,
+                    display_name: r.get(8)?,
+                    role: "member".to_string(),
+                    ntfy_topic: r.get(9)?,
+                    created_at: r.get(10)?,
                 },
             ))
         },
     )
     .optional()
+}
+
+/// 绑定 Token 核验通过后创建设备。device_name 同一用户下唯一由唯一索引保证。
+pub fn bind_device(
+    conn: &Connection,
+    user_id: &str,
+    device_name: &str,
+    platform: &str,
+    public_key: &str,
+    iroh_endpoint_id: Option<&str>,
+    token_hash: &str,
+) -> SqlResult<DeviceInfo> {
+    let device_id = format!("d_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let now = Utc::now().timestamp();
+    conn.execute(
+        "INSERT INTO devices (device_id, user_id, device_name, platform, public_key, iroh_endpoint_id, token_hash, last_seen_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![device_id, user_id, device_name, platform, public_key, iroh_endpoint_id, token_hash, now, now],
+    )?;
+    Ok(DeviceInfo {
+        device_id,
+        user_id: user_id.to_string(),
+        device_name: device_name.to_string(),
+        platform: platform.to_string(),
+        public_key: public_key.to_string(),
+        iroh_endpoint_id: iroh_endpoint_id.map(|s| s.to_string()),
+        last_seen_at: now,
+        online: false,
+    })
+}
+
+pub fn rename_device(conn: &Connection, user_id: &str, device_id: &str, device_name: &str) -> SqlResult<usize> {
+    conn.execute(
+        "UPDATE devices SET device_name = ?1 WHERE device_id = ?2 AND user_id = ?3",
+        params![device_name, device_id, user_id],
+    )
 }
 
 pub fn touch_device_seen(conn: &Connection, device_id: &str) -> SqlResult<()> {
@@ -322,6 +419,127 @@ pub fn touch_device_seen(conn: &Connection, device_id: &str) -> SqlResult<()> {
     )?;
     Ok(())
 }
+
+// ------------------------------ 绑定 Token ------------------------------
+
+pub fn new_binding_token_id() -> String {
+    format!("bt_{}", &Uuid::new_v4().simple().to_string()[..16])
+}
+
+pub fn insert_binding_token(
+    conn: &Connection,
+    token_id: &str,
+    token_hash: &str,
+    user_id: &str,
+    device_name: &str,
+    expire_at: i64,
+) -> SqlResult<()> {
+    let now = Utc::now().timestamp();
+    conn.execute(
+        "INSERT INTO binding_tokens (token_id, token_hash, user_id, device_name, created_at, expire_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![token_id, token_hash, user_id, device_name, now, expire_at],
+    )?;
+    Ok(())
+}
+
+/// 有效 = 未使用、未作废、未过期；返回 (user_id, device_name)
+pub fn get_valid_binding_token(
+    conn: &Connection,
+    token_hash: &str,
+) -> SqlResult<Option<(String, String)>> {
+    let now = Utc::now().timestamp();
+    conn.query_row(
+        "SELECT user_id, device_name FROM binding_tokens
+         WHERE token_hash = ?1 AND used_at IS NULL AND revoked_at IS NULL AND expire_at > ?2",
+        params![token_hash, now],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+pub fn mark_binding_token_used(conn: &Connection, token_hash: &str) -> SqlResult<()> {
+    let now = Utc::now().timestamp();
+    conn.execute(
+        "UPDATE binding_tokens SET used_at = ?1 WHERE token_hash = ?2 AND used_at IS NULL",
+        params![now, token_hash],
+    )?;
+    Ok(())
+}
+
+pub fn list_binding_tokens(conn: &Connection, user_id: &str) -> SqlResult<Vec<BindingTokenRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT token_id, device_name, created_at, expire_at FROM binding_tokens
+         WHERE user_id = ?1 AND used_at IS NULL AND revoked_at IS NULL AND expire_at > ?2
+         ORDER BY created_at DESC",
+    )?;
+    let now = Utc::now().timestamp();
+    let rows = stmt
+        .query_map(params![user_id, now], |r| {
+            Ok(BindingTokenRow {
+                token_id: r.get(0)?,
+                device_name: r.get(1)?,
+                created_at: r.get(2)?,
+                expire_at: r.get(3)?,
+            })
+        })?
+        .collect::<SqlResult<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn revoke_binding_token(conn: &Connection, user_id: &str, token_id: &str) -> SqlResult<usize> {
+    let now = Utc::now().timestamp();
+    conn.execute(
+        "UPDATE binding_tokens SET revoked_at = ?1
+         WHERE token_id = ?2 AND user_id = ?3 AND used_at IS NULL AND revoked_at IS NULL",
+        params![now, token_id, user_id],
+    )
+}
+
+// ------------------------------ 邀请码 ------------------------------
+
+/// 事务内消费邀请码：有效返回 Ok(true)，无效/过期/用尽返回 Ok(false)，码不存在返回 Err(NotFound)
+pub fn consume_invite(conn: &Connection, code: &str) -> SqlResult<bool> {
+    let row: Option<(i64, i64, i64)> = conn
+        .query_row(
+            "SELECT max_uses, used_count, expire_at FROM invite_codes WHERE code = ?1",
+            params![code],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((max_uses, used_count, expire_at)) = row else {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    };
+    let now = Utc::now().timestamp();
+    if expire_at <= now || used_count >= max_uses {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE invite_codes SET used_count = used_count + 1 WHERE code = ?1 AND used_count < max_uses",
+        params![code],
+    )?;
+    Ok(true)
+}
+
+pub fn list_invites(conn: &Connection) -> SqlResult<Vec<InviteInfo>> {
+    let mut stmt = conn.prepare(
+        "SELECT code, max_uses, used_count, note, expire_at, created_at
+         FROM invite_codes ORDER BY created_at DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(InviteInfo {
+            code: r.get(0)?,
+            max_uses: r.get(1)?,
+            used_count: r.get(2)?,
+            note: r.get(3)?,
+            expire_at: r.get(4)?,
+            created_at: r.get(5)?,
+        })
+    })?;
+    rows.collect()
+}
+
+// ------------------------------ 离线消息 ------------------------------
 
 pub fn store_offline_message(
     conn: &Connection,
@@ -387,23 +605,7 @@ pub fn fetch_pending_messages(conn: &Connection, device_id: &str) -> SqlResult<V
     rows.collect()
 }
 
-pub fn list_invites(conn: &Connection) -> SqlResult<Vec<InviteInfo>> {
-    let mut stmt = conn.prepare(
-        "SELECT code, max_uses, used_count, note, expire_at, created_at
-         FROM invite_codes ORDER BY created_at DESC",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok(InviteInfo {
-            code: r.get(0)?,
-            max_uses: r.get(1)?,
-            used_count: r.get(2)?,
-            note: r.get(3)?,
-            expire_at: r.get(4)?,
-            created_at: r.get(5)?,
-        })
-    })?;
-    rows.collect()
-}
+// ------------------------------ 群组 ------------------------------
 
 pub fn list_groups_for_user(conn: &Connection, user_id: &str) -> SqlResult<Vec<GroupInfo>> {
     let mut stmt = conn.prepare(
@@ -437,7 +639,7 @@ pub fn list_groups_for_user(conn: &Connection, user_id: &str) -> SqlResult<Vec<G
     Ok(result)
 }
 
-pub fn list_webhooks(conn: &Connection, public_url: &str) -> SqlResult<Vec<WebhookInfo>> {
+pub fn list_webhooks(conn: &Connection, public_url: &str) -> SqlResult<Vec<crate::models::WebhookInfo>> {
     let mut stmt = conn.prepare(
         "SELECT webhook_id, name, secret, target_type, target_id, enabled, created_at
          FROM webhooks ORDER BY created_at DESC",
@@ -445,7 +647,7 @@ pub fn list_webhooks(conn: &Connection, public_url: &str) -> SqlResult<Vec<Webho
     let rows = stmt.query_map([], |r| {
         let id: String = r.get(0)?;
         let enabled_int: i64 = r.get(5)?;
-        Ok(WebhookInfo {
+        Ok(crate::models::WebhookInfo {
             invoke_url: format!("{}/api/v1/webhooks/{}", public_url, id),
             webhook_id: id,
             name: r.get(1)?,
@@ -603,6 +805,34 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> SqlResult<()> {
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![key, value],
+    )?;
+    Ok(())
+}
+
+/// 生成人类可读的邀请码（去掉易混淆字符）
+pub fn create_invite_code() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let uuid = Uuid::new_v4();
+    let bytes = uuid.as_bytes();
+    let mut code = String::with_capacity(10);
+    for i in 0..10 {
+        code.push(ALPHABET[(bytes[i % 16] as usize + i * 7) % ALPHABET.len()] as char);
+    }
+    code
+}
+
+pub fn insert_invite(
+    conn: &Connection,
+    code: &str,
+    max_uses: i64,
+    note: &str,
+    expire_at: i64,
+) -> SqlResult<()> {
+    let now = Utc::now().timestamp();
+    conn.execute(
+        "INSERT INTO invite_codes (code, max_uses, used_count, note, expire_at, created_at)
+         VALUES (?1, ?2, 0, ?3, ?4, ?5)",
+        params![code, max_uses, note, expire_at, now],
     )?;
     Ok(())
 }

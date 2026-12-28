@@ -41,26 +41,78 @@ pub struct GroupInfo {
     pub created_at: i64,
 }
 
+// ============================== 账号体系 v2 ==============================
+// 注册只认数据库邀请码（/register 网页完成），客户端凭「绑定 Token」绑定设备。
+// ADMIN_TOKEN 只用于管理后台会话，不参与注册/绑定流程。
+
 #[derive(Debug, Deserialize)]
-pub struct RegisterDeviceRequest {
+pub struct WebRegisterRequest {
     pub invite_code: String,
     pub username: String,
-    pub display_name: Option<String>,
-    pub device_id: Option<String>,
-    pub device_name: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UserLoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BindDeviceRequest {
+    pub binding_token: String,
+    pub device_name: Option<String>,
     pub platform: String,
     pub public_key: String,
     pub iroh_endpoint_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct RegisterDeviceResponse {
+pub struct BindDeviceResponse {
     pub user: UserInfo,
     pub device: DeviceInfo,
     pub device_token: String,
     pub relay_url: String,
     pub ntfy_public_url: String,
     pub ntfy_topic: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChangeUsernameRequest {
+    pub username: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub old_password: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenameDeviceRequest {
+    pub device_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateBindingTokenRequest {
+    pub device_name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BindingTokenInfo {
+    pub token_id: String,
+    pub device_name: String,
+    pub expire_at: i64,
+    pub created_at: i64,
+}
+
+/// binding_tokens 表未使用行的只读展示
+#[derive(Debug, Clone, Serialize)]
+pub struct BindingTokenRow {
+    pub token_id: String,
+    pub device_name: String,
+    pub created_at: i64,
+    pub expire_at: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -226,8 +278,6 @@ pub struct AdminStats {
 pub struct AdminUserRow {
     pub user_id: String,
     pub username: String,
-    pub display_name: String,
-    pub role: String,
     pub created_at: i64,
     pub device_count: i64,
     pub message_count: i64,

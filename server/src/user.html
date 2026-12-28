@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>anysend 个人中心</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f2f4f8; min-height: 100vh; padding: 16px; }
+  @media (prefers-color-scheme: dark) { body { background: #12141a; } }
+  .wrap { max-width: 560px; margin: 0 auto; }
+  .card { background: #fff; border-radius: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.08); padding: 22px 20px; margin-bottom: 16px; }
+  @media (prefers-color-scheme: dark) { .card { background: #1c1f27; box-shadow: 0 6px 24px rgba(0,0,0,.4); } }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  p.sub { color: #667; font-size: 13px; margin: 0 0 16px; }
+  label { display: block; font-size: 13px; color: #556; margin: 10px 0 6px; }
+  input { width: 100%; padding: 11px 13px; border: 1px solid #ccd2dd; border-radius: 10px; font-size: 15px; outline: none; }
+  input:focus { border-color: #4f7cff; }
+  button { padding: 10px 16px; border: 0; border-radius: 10px; background: #4f7cff; color: #fff; font-size: 14px; cursor: pointer; margin-top: 10px; }
+  button.ghost { background: transparent; color: #4f7cff; border: 1px solid #4f7cff; }
+  button.danger { background: #e5484d; }
+  button:disabled { opacity: .6; }
+  .err { color: #d64545; font-size: 13px; margin-top: 8px; min-height: 16px; }
+  .okmsg { color: #2e9e5b; font-size: 13px; margin-top: 4px; min-height: 16px; }
+  .device { border: 1px solid #dfe3ec; border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+  @media (prefers-color-scheme: dark) { .device { border-color: #33384a; } }
+  .device .name { font-weight: 600; font-size: 15px; }
+  .device .meta { color: #778; font-size: 12px; margin-top: 4px; }
+  .device .ops { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .dot.on { background: #2e9e5b; } .dot.off { background: #99a; }
+  .token-box { background: #f6f8ff; border: 1px dashed #4f7cff; border-radius: 10px; padding: 12px; word-break: break-all; font-family: ui-monospace, monospace; font-size: 13px; margin-top: 10px; }
+  @media (prefers-color-scheme: dark) { .token-box { background: #1a2030; } }
+  .tokrow { border: 1px solid #dfe3ec; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; font-size: 13px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  @media (prefers-color-scheme: dark) { .tokrow { border-color: #33384a; } }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .row > * { flex: 1; min-width: 140px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- 登录卡片 -->
+  <div class="card" id="login-card">
+    <h1>anysend 个人中心</h1>
+    <p class="sub">用用户名和密码登录，管理你的账号与设备。</p>
+    <div class="err" id="login-err"></div>
+    <form id="login-form">
+      <input id="login-username" placeholder="用户名" autocomplete="username">
+      <label></label>
+      <input id="login-password" type="password" placeholder="密码" autocomplete="current-password" style="margin-top:10px">
+      <button type="submit" id="login-btn">登录</button>
+    </form>
+  </div>
+
+  <div id="main" style="display:none">
+    <div class="card">
+      <h1 id="hello">你好</h1>
+      <p class="sub" id="user-meta"></p>
+      <button class="ghost" id="logout-btn">退出登录</button>
+    </div>
+
+    <div class="card">
+      <h2>生成设备绑定 Token</h2>
+      <p class="sub">在设备上粘贴此 Token 即可完成绑定。Token 24 小时内有效、只能用一次。</p>
+      <input id="bind-device-name" placeholder="给设备起个名字，例如 我的手机">
+      <button id="gen-btn" style="width:100%">生成绑定 Token</button>
+      <div class="err" id="bind-err"></div>
+      <div id="bind-result"></div>
+      <h2 style="margin-top:20px">未使用的绑定 Token</h2>
+      <div id="tok-list"><p class="sub">（无）</p></div>
+    </div>
+
+    <div class="card">
+      <h2>我的设备</h2>
+      <div id="dev-list"></div>
+    </div>
+
+    <div class="card">
+      <h2>修改用户名</h2>
+      <input id="new-username" placeholder="新的用户名">
+      <button id="rename-btn" style="width:100%">保存用户名</button>
+      <div class="err" id="uname-err"></div>
+      <div class="okmsg" id="uname-ok"></div>
+    </div>
+
+    <div class="card">
+      <h2>修改密码</h2>
+      <input id="old-password" type="password" placeholder="当前密码" style="margin-bottom:10px">
+      <input id="new-password" type="password" placeholder="新密码（至少 6 位）">
+      <button id="passwd-btn" style="width:100%">保存新密码</button>
+      <div class="err" id="passwd-err"></div>
+      <div class="okmsg" id="passwd-ok"></div>
+    </div>
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+async function api(path, opts = {}) {
+  const resp = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts));
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+  return data;
+}
+
+async function tryLoad() {
+  try {
+    const data = await api('/api/v1/auth/me');
+    enterMain(data);
+  } catch (_) { /* stay on login */ }
+}
+
+function enterMain(data) {
+  $('login-card').style.display = 'none';
+  $('main').style.display = '';
+  const u = data.user;
+  $('hello').textContent = '你好，' + u.username;
+  $('user-meta').textContent = '用户 ID ' + u.user_id + ' · 注册于 ' + new Date(u.created_at * 1000).toLocaleString();
+  $('new-username').value = u.username;
+  renderDevices(data.devices || []);
+  loadTokens();
+}
+
+function renderDevices(devices) {
+  if (!devices.length) { $('dev-list').innerHTML = '<p class="sub">还没有绑定任何设备。</p>'; return; }
+  $('dev-list').innerHTML = devices.map(d => `
+    <div class="device" data-id="${esc(d.device_id)}">
+      <div class="name"><span class="dot ${d.online ? 'on' : 'off'}"></span>${esc(d.device_name)}</div>
+      <div class="meta">${esc(d.platform || '未知平台')} · ${d.online ? '在线' : '离线'} · 最后活跃 ${new Date(d.last_seen_at * 1000).toLocaleString()}</div>
+      <div class="ops">
+        <button class="ghost" onclick="renameDev('${esc(d.device_id)}')">改名</button>
+        <button class="danger" onclick="unbindDev('${esc(d.device_id)}')">解绑</button>
+      </div>
+    </div>`).join('');
+}
+
+window.renameDev = async (id) => {
+  const name = prompt('新的设备名');
+  if (!name) return;
+  try { await api('/api/v1/user/devices/' + id, { method: 'PUT', body: JSON.stringify({ device_name: name }) }); refresh(); }
+  catch (e) { alert(e.message); }
+};
+window.unbindDev = async (id) => {
+  if (!confirm('确定解绑该设备？解绑后它将立即下线，且收不到新消息。')) return;
+  try { await api('/api/v1/user/devices/' + id, { method: 'DELETE' }); refresh(); }
+  catch (e) { alert(e.message); }
+};
+
+async function refresh() { enterMain(await api('/api/v1/auth/me')); }
+
+async function loadTokens() {
+  try {
+    const rows = await api('/api/v1/user/binding-tokens');
+    if (!rows.length) { $('tok-list').innerHTML = '<p class="sub">（无）</p>'; return; }
+    $('tok-list').innerHTML = rows.map(t => `
+      <div class="tokrow">
+        <span>${esc(t.device_name)} · 过期 ${new Date(t.expire_at * 1000).toLocaleString()}</span>
+        <button class="danger" style="margin-top:0;padding:6px 12px" onclick="revokeTok('${esc(t.token_id)}')">作废</button>
+      </div>`).join('');
+  } catch (e) { $('tok-list').innerHTML = '<p class="sub">加载失败</p>'; }
+}
+window.revokeTok = async (id) => {
+  try { await api('/api/v1/user/binding-tokens/' + id, { method: 'DELETE' }); loadTokens(); }
+  catch (e) { alert(e.message); }
+};
+
+$('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = $('login-err'); err.textContent = '';
+  try {
+    await api('/api/v1/auth/login', { method: 'POST', body: JSON.stringify({
+      username: $('login-username').value.trim(), password: $('login-password').value }) });
+    refresh();
+  } catch (ex) { err.textContent = ex.message; }
+});
+
+$('logout-btn').addEventListener('click', async () => {
+  try { await api('/api/v1/auth/logout', { method: 'POST' }); } catch (_) {}
+  location.reload();
+});
+
+$('gen-btn').addEventListener('click', async () => {
+  const err = $('bind-err'); err.textContent = '';
+  $('bind-result').innerHTML = '';
+  const name = $('bind-device-name').value.trim();
+  if (!name) { err.textContent = '请先填写设备名'; return; }
+  try {
+    const data = await api('/api/v1/user/binding-tokens', { method: 'POST', body: JSON.stringify({ device_name: name }) });
+    $('bind-device-name').value = '';
+    $('bind-result').innerHTML = '<div class="token-box" id="tok-code">' + esc(data.token) + '</div>' +
+      '<p class="sub">完整 Token 只显示这一次，请立即复制到目标设备。</p>' +
+      '<button class="ghost" onclick="copyTok()">复制 Token</button>';
+    loadTokens();
+  } catch (ex) { err.textContent = ex.message; }
+});
+window.copyTok = () => {
+  const text = $('tok-code').textContent;
+  (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).catch(() => {});
+};
+
+$('rename-btn').addEventListener('click', async () => {
+  const err = $('uname-err'), ok = $('uname-ok');
+  err.textContent = ''; ok.textContent = '';
+  try {
+    const data = await api('/api/v1/user/username', { method: 'PUT', body: JSON.stringify({ username: $('new-username').value.trim() }) });
+    ok.textContent = '已更新为 ' + data.username;
+    refresh();
+  } catch (ex) { err.textContent = ex.message; }
+});
+
+$('passwd-btn').addEventListener('click', async () => {
+  const err = $('passwd-err'), ok = $('passwd-ok');
+  err.textContent = ''; ok.textContent = '';
+  try {
+    await api('/api/v1/user/password', { method: 'PUT', body: JSON.stringify({
+      old_password: $('old-password').value, new_password: $('new-password').value }) });
+    ok.textContent = '密码已更新';
+    $('old-password').value = ''; $('new-password').value = '';
+  } catch (ex) { err.textContent = ex.message; }
+});
+
+tryLoad();
+</script>
+</body>
+</html>

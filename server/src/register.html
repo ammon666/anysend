@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>anysend 注册</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f2f4f8; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  @media (prefers-color-scheme: dark) { body { background: #12141a; } }
+  .card { background: #fff; border-radius: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.08); padding: 28px 24px; width: 100%; max-width: 380px; }
+  @media (prefers-color-scheme: dark) { .card { background: #1c1f27; box-shadow: 0 6px 24px rgba(0,0,0,.4); } }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  p.sub { color: #667; font-size: 13px; margin: 0 0 20px; }
+  label { display: block; font-size: 13px; color: #556; margin: 0 0 6px; }
+  input { width: 100%; padding: 12px 14px; border: 1px solid #ccd2dd; border-radius: 10px; font-size: 15px; margin-bottom: 14px; outline: none; }
+  input:focus { border-color: #4f7cff; }
+  button { width: 100%; padding: 12px; border: 0; border-radius: 10px; background: #4f7cff; color: #fff; font-size: 15px; cursor: pointer; }
+  button:disabled { opacity: .6; }
+  .err { color: #d64545; font-size: 13px; min-height: 18px; margin-bottom: 8px; }
+  .ok { text-align: center; }
+  .ok .big { font-size: 40px; margin: 8px 0; }
+  a { color: #4f7cff; }
+</style>
+</head>
+<body>
+<div class="card" id="form-card">
+  <h1>注册 anysend 账号</h1>
+  <p class="sub">需要有效邀请码。用户名将作为你的唯一标识。</p>
+  <div class="err" id="err"></div>
+  <form id="f">
+    <label for="code">邀请码</label>
+    <input id="code" placeholder="例如 ANY-XXXXXXXX" autocomplete="off">
+    <label for="username">用户名（小写字母 / 数字 / 下划线）</label>
+    <input id="username" placeholder="2~32 个字符" autocomplete="off">
+    <label for="password">密码（至少 6 位）</label>
+    <input id="password" type="password" placeholder="密码">
+    <button type="submit" id="btn">注册</button>
+  </form>
+</div>
+<div class="card ok" id="ok-card" style="display:none">
+  <div class="big">✅</div>
+  <h1>注册成功</h1>
+  <p class="sub" id="ok-msg"></p>
+  <p><a href="/user">前往个人中心，生成设备绑定 Token →</a></p>
+</div>
+<script>
+const params = new URLSearchParams(location.search);
+const codeInput = document.getElementById('code');
+if (params.get('code')) codeInput.value = params.get('code').trim();
+document.getElementById('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = document.getElementById('err');
+  err.textContent = '';
+  const btn = document.getElementById('btn');
+  btn.disabled = true;
+  try {
+    const resp = await fetch('/api/v1/web/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        invite_code: codeInput.value.trim(),
+        username: document.getElementById('username').value.trim(),
+        password: document.getElementById('password').value
+      })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok) {
+      document.getElementById('form-card').style.display = 'none';
+      document.getElementById('ok-msg').textContent = '用户名：' + (data.user && data.user.username || '');
+      document.getElementById('ok-card').style.display = '';
+      return;
+    }
+    err.textContent = data.error || '注册失败';
+  } catch (_) { err.textContent = '网络错误，请重试'; }
+  btn.disabled = false;
+});
+</script>
+</body>
+</html>
