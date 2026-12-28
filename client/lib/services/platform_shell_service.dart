@@ -64,13 +64,13 @@ final ffi.DynamicLibrary _user32 = ffi.DynamicLibrary.open('user32.dll');
 final int Function(ffi.Pointer<_Flashwinfo>) _flashWindowEx = _user32
     .lookupFunction<
       ffi.Int32 Function(ffi.Pointer<_Flashwinfo>),
-      int Function(ffi.Pointer<_Flashwinfo>),
+      int Function(ffi.Pointer<_Flashwinfo>)
     >('FlashWindowEx');
 
-final int Function(ffi.Pointer<ffi.Utf16>, ffi.Pointer<ffi.Utf16>)
+final int Function(ffi.Pointer<ffi_alloc.Utf16>, ffi.Pointer<ffi_alloc.Utf16>)
 _findWindowW = _user32.lookupFunction<
-  ffi.IntPtr Function(ffi.Pointer<ffi.Utf16>, ffi.Pointer<ffi.Utf16>),
-  int Function(ffi.Pointer<ffi.Utf16>, ffi.Pointer<ffi.Utf16>),
+  ffi.IntPtr Function(ffi.Pointer<ffi_alloc.Utf16>, ffi.Pointer<ffi_alloc.Utf16>),
+  int Function(ffi.Pointer<ffi_alloc.Utf16>, ffi.Pointer<ffi_alloc.Utf16>)
 >('FindWindowW');
 
 class PlatformShellService with tray.TrayListener, wm.WindowListener {
@@ -249,7 +249,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
 
   int _findMainWindow() {
     final name = 'Anysend'.toNativeUtf16();
-    final cls = ffi.Pointer<ffi.Utf16>.fromAddress(0);
+    final cls = ffi.Pointer<ffi_alloc.Utf16>.fromAddress(0);
     try {
       return _findWindowW(cls, name);
     } finally {
