@@ -39,6 +39,9 @@ class AnysendController extends ChangeNotifier {
 
   /// 联系人/群组目录是否已加载（用于分享唤起时等待目录就绪）
   bool directoryLoaded = false;
+  bool loadingDirectory = false;
+  String? directoryError;
+  Timer? _dirRetryTimer;
   bool wsConnected = false;
   List<DirectoryUser> directory = [];
   List<GroupInfo> groups = [];
@@ -58,6 +61,15 @@ class AnysendController extends ChangeNotifier {
     _msgIds
       ..clear()
       ..addAll(messages.map((m) => m.msgId));
+    // 先用本地缓存的联系人目录渲染，后台再静默刷新
+    if (session != null) {
+      final cached = await storage.loadDirectoryCache();
+      if (cached != null) {
+        directory = cached.users;
+        groups = cached.groups;
+        directoryLoaded = true;
+      }
+    }
     loading = false;
     notifyListeners();
 
@@ -165,6 +177,7 @@ class AnysendController extends ChangeNotifier {
     session = null;
     directory = [];
     groups = [];
+    unawaited(storage.clearDirectoryCache());
     webhooks = [];
     wsConnected = false;
     directoryLoaded = false;
@@ -179,6 +192,7 @@ class AnysendController extends ChangeNotifier {
       wsConnected = connected;
       if (connected) {
         syncPendingMessages();
+        refreshDirectory();
       }
       notifyListeners();
     };
@@ -194,6 +208,7 @@ class AnysendController extends ChangeNotifier {
         refreshDirectory();
       } else if (ev == 'welcome') {
         syncPendingMessages();
+        refreshDirectory();
       }
     };
     ws.connect(s);
@@ -420,12 +435,34 @@ class AnysendController extends ChangeNotifier {
   Future<void> refreshDirectory() async {
     final s = session;
     if (s == null) return;
+    if (loadingDirectory) return;
+    loadingDirectory = true;
+    notifyListeners();
     try {
       directory = await api.fetchDirectory(s);
       groups = await api.fetchGroups(s);
       directoryLoaded = true;
+      directoryError = null;
+      unawaited(storage.saveDirectoryCache(directory, groups));
+    } catch (_) {
+      directoryError = '联系人目录加载失败';
+    } finally {
+      loadingDirectory = false;
       notifyListeners();
-    } catch (_) {}
+    }
+    _scheduleDirectoryRetry();
+  }
+
+  /// 目录未就绪或上次刷新失败时，定时静默重试直到成功
+  void _scheduleDirectoryRetry() {
+    if (session == null) return;
+    if (directoryLoaded && directoryError == null) return;
+    _dirRetryTimer?.cancel();
+    _dirRetryTimer = Timer(const Duration(seconds: 8), () {
+      if (session != null && (!directoryLoaded || directoryError != null)) {
+        refreshDirectory();
+      }
+    });
   }
 
   Future<void> refreshWebhooks() async {

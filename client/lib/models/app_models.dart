@@ -124,6 +124,17 @@ class DeviceInfo {
         lastSeenAt: (j['last_seen_at'] as num?)?.toInt() ?? 0,
         online: j['online'] as bool? ?? false,
       );
+
+  Map<String, dynamic> toJson() => {
+        'device_id': deviceId,
+        'user_id': userId,
+        'device_name': deviceName,
+        'platform': platform,
+        'public_key': publicKey,
+        'iroh_endpoint_id': irohEndpointId,
+        'last_seen_at': lastSeenAt,
+        'online': online,
+      };
 }
 
 class DirectoryUser {
@@ -153,6 +164,15 @@ class DirectoryUser {
             .map((e) => DeviceInfo.fromJson(e as Map<String, dynamic>))
             .toList(),
       );
+
+  Map<String, dynamic> toJson() => {
+        'user_id': userId,
+        'username': username,
+        'display_name': displayName,
+        'role': role,
+        'online': online,
+        'devices': devices.map((d) => d.toJson()).toList(),
+      };
 }
 
 class GroupInfo {
@@ -176,6 +196,13 @@ class GroupInfo {
             .map((e) => e as String)
             .toList(),
       );
+
+  Map<String, dynamic> toJson() => {
+        'group_id': groupId,
+        'name': name,
+        'created_by': createdBy,
+        'member_user_ids': memberUserIds,
+      };
 }
 
 class LanPeer {

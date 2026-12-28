@@ -17,6 +17,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   bool _pickerOpen = false;
+  bool _shareWaitNotified = false;
   bool _dragging = false;
 
   @override
@@ -53,7 +54,18 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     // 等待联系人目录加载完成，避免分享唤起时选择列表为空
-    if (c.loading || !c.directoryLoaded) return;
+    if (c.loading || !c.directoryLoaded) {
+      if (!_shareWaitNotified) {
+        _shareWaitNotified = true;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('正在加载联系人目录，加载完成后会自动弹出发送窗口…'),
+          ),
+        );
+      }
+      return;
+    }
+    _shareWaitNotified = false;
     _pickerOpen = true;
     final files = c.takePendingExternalFiles();
     final text = c.takePendingExternalText();
@@ -113,28 +125,13 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                               onTap: () async {
                                 Navigator.pop(ctx);
-                                for (final fp in filePaths) {
-                                  await c.sendFile(
-                                    conversationId: g.groupId,
-                                    filePath: fp,
-                                    fileName: p.basename(fp),
-                                    groupId: g.groupId,
-                                  );
-                                }
-                                if (hasText) {
-                                  await c.sendTextMessage(
-                                    conversationId: g.groupId,
-                                    text: text,
-                                    groupId: g.groupId,
-                                  );
-                                }
-                                if (mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text('已发送到群聊「${g.name}」'),
-                                    ),
-                                  );
-                                }
+                                final report = await _sendShared(
+                                  conversationId: g.groupId,
+                                  filePaths: filePaths,
+                                  text: text,
+                                  groupId: g.groupId,
+                                );
+                                _showShareResult(report, '已发送到群聊：${g.name}');
                               },
                             ),
                           ),
@@ -153,28 +150,13 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                               onTap: () async {
                                 Navigator.pop(ctx);
-                                for (final fp in filePaths) {
-                                  await c.sendFile(
-                                    conversationId: u.userId,
-                                    filePath: fp,
-                                    fileName: p.basename(fp),
-                                    targetUserId: u.userId,
-                                  );
-                                }
-                                if (hasText) {
-                                  await c.sendTextMessage(
-                                    conversationId: u.userId,
-                                    text: text,
-                                    targetUserId: u.userId,
-                                  );
-                                }
-                                if (mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text('已发送给 ${u.displayName}'),
-                                    ),
-                                  );
-                                }
+                                final report = await _sendShared(
+                                  conversationId: u.userId,
+                                  filePaths: filePaths,
+                                  text: text,
+                                  targetUserId: u.userId,
+                                );
+                                _showShareResult(report, '已发送给 ${u.displayName}');
                               },
                             ),
                           ),
@@ -192,6 +174,56 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
     );
+  }
+
+  /// 分享内容发送（逐个文件 + 可选文本），汇总成功/失败
+  Future<_ShareSendReport> _sendShared({
+    required String conversationId,
+    required List<String> filePaths,
+    String? text,
+    String? targetUserId,
+    String? groupId,
+  }) async {
+    final c = widget.controller;
+    final report = _ShareSendReport();
+    for (final fp in filePaths) {
+      try {
+        await c.sendFile(
+          conversationId: conversationId,
+          filePath: fp,
+          fileName: p.basename(fp),
+          targetUserId: targetUserId,
+          groupId: groupId,
+        );
+        report.sent++;
+      } catch (e) {
+        report.errors.add('${p.basename(fp)}：$e');
+      }
+    }
+    final t = text?.trim();
+    if (t != null && t.isNotEmpty) {
+      try {
+        await c.sendTextMessage(
+          conversationId: conversationId,
+          text: t,
+          targetUserId: targetUserId,
+          groupId: groupId,
+        );
+      } catch (e) {
+        report.errors.add('文本：$e');
+      }
+    }
+    return report;
+  }
+
+  void _showShareResult(_ShareSendReport report, String successText) {
+    if (!mounted) return;
+    final msg = report.errors.isEmpty
+        ? successText
+        : (report.sent > 0
+            ? '部分发送失败：${report.errors.join('；')}'
+            : '发送失败：${report.errors.join('；')}');
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _showCreateGroupDialog() async {
@@ -432,7 +464,36 @@ class _HomeScreenState extends State<HomeScreen> {
                           ?.copyWith(color: cs.onSurfaceVariant),
                     ),
                   ),
-                  if (c.directory.isEmpty)
+                  if (c.directory.isEmpty &&
+                      (c.loadingDirectory || c.directoryError != null))
+                    Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (c.loadingDirectory)
+                            const Padding(
+                              padding: EdgeInsets.only(bottom: 12),
+                              child: SizedBox(
+                                width: 26,
+                                height: 26,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2.5),
+                              ),
+                            ),
+                          Text(
+                            c.directoryError ?? '正在加载联系人…',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: cs.onSurfaceVariant),
+                          ),
+                          TextButton(
+                            onPressed: c.refreshDirectory,
+                            child: const Text('重试'),
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (c.directory.isEmpty)
                     const Padding(
                       padding: EdgeInsets.all(32),
                       child: Center(child: Text('暂无联系人，下拉刷新')),
@@ -561,4 +622,12 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+}
+
+
+
+/// 分享发送结果汇总
+class _ShareSendReport {
+  int sent = 0;
+  final List<String> errors = [];
 }
