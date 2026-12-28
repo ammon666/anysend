@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:gal/gal.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
@@ -775,13 +777,66 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  /// 长按图片：Android/iOS 保存到系统相册，Windows 复制到 下载\Anysend。
+  Future<void> _saveImageToGallery(
+    BuildContext context,
+    FileOffer offer,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      var path = offer.localPath;
+      if (path == null || path.isEmpty || !File(path).existsSync()) {
+        // 图片还没下载到本地：先按消息从 Hub 拉取并解密
+        final c = widget.controller;
+        final msg = offer.blobId == null
+            ? null
+            : c.messages
+                .where((m) => m.fileOffer?.blobId == offer.blobId)
+                .firstOrNull;
+        if (msg == null) {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('无法定位原始消息，保存失败')),
+          );
+          return;
+        }
+        path = await c.downloadAndDecryptOfflineFile(msg);
+      }
+      if (Platform.isWindows) {
+        final base = (await getDownloadsDirectory())?.path ??
+            Platform.environment['USERPROFILE'] ??
+            '.';
+        final dir = Directory(p.join(base, 'Anysend'));
+        if (!dir.existsSync()) {
+          dir.createSync(recursive: true);
+        }
+        final target = p.join(dir.path, p.basename(path));
+        if (p.canonicalize(target) != p.canonicalize(path)) {
+          await File(path).copy(target);
+        }
+        messenger.showSnackBar(SnackBar(content: Text('已保存到 ${dir.path}')));
+      } else {
+        await Gal.putImage(path, album: 'Anysend');
+        messenger.showSnackBar(
+          const SnackBar(content: Text('已保存到系统相册（Anysend 相册）')),
+        );
+      }
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('保存失败: `$e')));
+    }
+  }
+
   Widget _buildFileCard(BuildContext context, ChatMessage m, Color textColor) {
     final offer = m.fileOffer!;
     final downloaded = offer.localPath != null && offer.localPath!.isNotEmpty;
     final hasPreview =
         downloaded &&
         (_isImageName(offer.fileName) || _isVideoName(offer.fileName));
-    return Column(
+    return GestureDetector(
+      // 长按图片：保存到系统相册（未下载时先自动下载再保存）
+      onLongPress: _isImageName(offer.fileName)
+          ? () => _saveImageToGallery(context, offer)
+          : null,
+      child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (hasPreview) ...[
@@ -857,6 +912,7 @@ class _ChatScreenState extends State<ChatScreen> {
             label: const Text('下载并解密'),
           ),
       ],
+      ),
     );
   }
 }

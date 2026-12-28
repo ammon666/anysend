@@ -10,6 +10,7 @@ class WsService {
   Timer? _reconnectTimer;
   bool _disposed = false;
   bool connected = false;
+  DateTime _lastPongAt = DateTime.now();
 
   void Function(Map<String, dynamic> event)? onEvent;
   void Function(bool connected)? onStatusChanged;
@@ -34,6 +35,7 @@ class WsService {
     try {
       final channel = WebSocketChannel.connect(uri);
       _channel = channel;
+      _lastPongAt = DateTime.now();
       _setConnected(true);
 
       _sub = channel.stream.listen(
@@ -41,6 +43,8 @@ class WsService {
           if (raw is String) {
             try {
               final data = jsonDecode(raw) as Map<String, dynamic>;
+              // 收到服务端任何回包都刷新活性时间（pong/welcome/事件）
+              _lastPongAt = DateTime.now();
               onEvent?.call(data);
             } catch (_) {}
           }
@@ -51,6 +55,12 @@ class WsService {
       );
 
       _pingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+        // 心跳看门狗：超过 75s 没收到服务端任何回包，视为死链强制重连
+        if (DateTime.now().difference(_lastPongAt) >
+            const Duration(seconds: 75)) {
+          _scheduleReconnect(session);
+          return;
+        }
         try {
           _channel?.sink.add('ping');
         } catch (_) {}

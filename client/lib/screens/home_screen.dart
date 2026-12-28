@@ -230,6 +230,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final c = widget.controller;
     final nameCtrl = TextEditingController();
     final selected = <String>{};
+    var creating = false;
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -282,19 +283,35 @@ class _HomeScreenState extends State<HomeScreen> {
               child: const Text('取消'),
             ),
             FilledButton(
-              onPressed: () async {
-                if (nameCtrl.text.trim().isEmpty || c.session == null) return;
-                try {
-                  await c.createGroup(nameCtrl.text.trim(), selected.toList());
-                  if (ctx.mounted) Navigator.pop(ctx);
-                } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context)
-                        .showSnackBar(SnackBar(content: Text('建群失败: `$e')));
-                  }
-                }
-              },
-              child: const Text('创建'),
+              onPressed: creating
+                  ? null
+                  : () async {
+                      if (nameCtrl.text.trim().isEmpty || c.session == null) {
+                        return;
+                      }
+                      setState(() => creating = true);
+                      try {
+                        await c.createGroup(
+                          nameCtrl.text.trim(),
+                          selected.toList(),
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      } catch (e) {
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('建群失败: `$e')),
+                          );
+                        }
+                        setState(() => creating = false);
+                      }
+                    },
+              child: creating
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('创建'),
             ),
           ],
         ),
@@ -332,19 +349,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Anysend'),
-            Text(
-              '${s.displayName} · ${s.deviceName} · '
-              '${c.wsConnected ? "Hub 在线" : "Hub 重连中"} · '
-              '局域网发现 ${c.lan.peers.values.where((p) => p.isFresh).length} 台',
-              style: Theme.of(context).textTheme.labelSmall
-                  ?.copyWith(color: c.wsConnected ? Colors.green : cs.error),
-            ),
-          ],
+        // 设备在线状态常驻左上角
+        leading: Tooltip(
+          message: c.wsConnected ? '在线：Hub 连接正常' : '离线：正在重连 Hub',
+          child: Icon(
+            c.wsConnected ? Icons.wifi_rounded : Icons.wifi_off_rounded,
+            color: c.wsConnected ? Colors.green : cs.error,
+          ),
         ),
+        title: Text(s.displayName),
         actions: [
           IconButton(
             tooltip: '刷新与同步离线消息',

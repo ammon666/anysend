@@ -391,7 +391,7 @@ class AnysendController extends ChangeNotifier {
     final s = session;
     if (s == null) return;
     await api.createGroup(s, name: name, memberUserIds: memberUserIds);
-    await refreshDirectory();
+    unawaited(refreshDirectory());
   }
 
   /// 群主改名。
@@ -399,7 +399,7 @@ class AnysendController extends ChangeNotifier {
     final s = session;
     if (s == null) return;
     await api.updateGroup(s, groupId: groupId, name: name);
-    await refreshDirectory();
+    unawaited(refreshDirectory());
   }
 
   /// 群主拉人进群。
@@ -407,7 +407,7 @@ class AnysendController extends ChangeNotifier {
     final s = session;
     if (s == null) return;
     await api.addGroupMember(s, groupId: groupId, userId: userId);
-    await refreshDirectory();
+    unawaited(refreshDirectory());
   }
 
   /// 群主移除成员（不能移出群主）。
@@ -415,7 +415,7 @@ class AnysendController extends ChangeNotifier {
     final s = session;
     if (s == null) return;
     await api.removeGroupMember(s, groupId: groupId, userId: userId);
-    await refreshDirectory();
+    unawaited(refreshDirectory());
   }
 
   /// 群主解散群聊。
@@ -423,7 +423,7 @@ class AnysendController extends ChangeNotifier {
     final s = session;
     if (s == null) return;
     await api.deleteGroup(s, groupId);
-    await refreshDirectory();
+    unawaited(refreshDirectory());
   }
 
   /// 普通成员退群（群主需先解散）。
@@ -431,7 +431,7 @@ class AnysendController extends ChangeNotifier {
     final s = session;
     if (s == null) return;
     await api.leaveGroup(s, groupId);
-    await refreshDirectory();
+    unawaited(refreshDirectory());
   }
 
   Future<void> refreshDirectory() async {
