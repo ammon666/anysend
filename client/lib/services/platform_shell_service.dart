@@ -1,7 +1,14 @@
 // ignore_for_file: deprecated_member_use
 import 'dart:async';
+import 'dart:ffi' as ffi;
 import 'dart:io';
-import 'dart:ui' show Size;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:ffi/ffi.dart' as ffi_alloc;
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -35,6 +42,37 @@ class _AnysendKeepAliveHandler extends TaskHandler {
 /// * Android：系统分享接收（分享到 Anysend）、系统通知、前台保活服务。
 ///
 /// 所有能力都在“支持时生效、失败时降级”的包络里，不会因为托盘/通知不可用而阻断主流程。
+/// Win32 FLASHWINFO，用于任务栏图标闪烁（QQ 式提醒）。
+final class _Flashwinfo extends ffi.Struct {
+  @ffi.Uint32()
+  external int cbSize;
+
+  external ffi.Pointer<ffi.Void> hwnd;
+
+  @ffi.Uint32()
+  external int dwFlags;
+
+  @ffi.Uint32()
+  external int uCount;
+
+  @ffi.Uint32()
+  external int dwTimeout;
+}
+
+final ffi.DynamicLibrary _user32 = ffi.DynamicLibrary.open('user32.dll');
+
+final int Function(ffi.Pointer<_Flashwinfo>) _flashWindowEx = _user32
+    .lookupFunction<
+      ffi.Int32 Function(ffi.Pointer<_Flashwinfo>),
+      int Function(ffi.Pointer<_Flashwinfo>),
+    >('FlashWindowEx');
+
+final int Function(ffi.Pointer<ffi.Utf16>, ffi.Pointer<ffi.Utf16>)
+_findWindowW = _user32.lookupFunction<
+  ffi.IntPtr Function(ffi.Pointer<ffi.Utf16>, ffi.Pointer<ffi.Utf16>),
+  int Function(ffi.Pointer<ffi.Utf16>, ffi.Pointer<ffi.Utf16>),
+>('FindWindowW');
+
 class PlatformShellService with tray.TrayListener, wm.WindowListener {
   PlatformShellService._();
   static final PlatformShellService instance = PlatformShellService._();
@@ -97,8 +135,8 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     try {
       await wm.windowManager.ensureInitialized();
       const options = wm.WindowOptions(
-        size: Size(1080, 720),
-        minimumSize: Size(920, 600),
+        size: ui.Size(1080, 720),
+        minimumSize: ui.Size(920, 600),
         center: true,
         title: 'Anysend',
       );
@@ -167,6 +205,136 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     try {
       await wm.windowManager.hide();
     } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // 未读提醒：任务栏闪烁 + 托盘角标（Windows）
+  // ---------------------------------------------------------------------------
+
+  static const int _flashwAll = 0x3;
+  static const int _flashwTimerNoFg = 0xC;
+
+  int unreadCount = 0;
+  bool _isWindowFocused = false;
+  bool _badgeActive = false;
+
+  @override
+  void onWindowFocus() {
+    _isWindowFocused = true;
+    _clearUnread();
+  }
+
+  @override
+  void onWindowBlur() {
+    _isWindowFocused = false;
+  }
+
+  /// 收到新消息时调用：窗口不在前台则任务栏闪烁并叠加托盘未读角标。
+  void notifyIncomingUnread() {
+    if (!_isDesktopWindows) return;
+    if (_isWindowFocused) return;
+    unreadCount++;
+    _flashTaskbar();
+    unawaited(_updateTrayBadge());
+  }
+
+  void _clearUnread() {
+    if (!_isDesktopWindows) return;
+    if (unreadCount == 0 && !_badgeActive) return;
+    unreadCount = 0;
+    _badgeActive = false;
+    _stopTaskbarFlash();
+    unawaited(_updateTrayBadge());
+  }
+
+  int _findMainWindow() {
+    final name = 'Anysend'.toNativeUtf16();
+    final cls = ffi.Pointer<ffi.Utf16>.fromAddress(0);
+    try {
+      return _findWindowW(cls, name);
+    } finally {
+      ffi_alloc.malloc.free(name);
+    }
+  }
+
+  void _flashTaskbar() {
+    try {
+      final hwnd = _findMainWindow();
+      if (hwnd == 0) return;
+      final info = ffi_alloc.calloc<_Flashwinfo>();
+      info.ref.cbSize = ffi.sizeOf<_Flashwinfo>();
+      info.ref.hwnd = ffi.Pointer<ffi.Void>.fromAddress(hwnd);
+      info.ref.dwFlags = _flashwAll | _flashwTimerNoFg;
+      info.ref.uCount = 0;
+      info.ref.dwTimeout = 0;
+      _flashWindowEx(info);
+      ffi_alloc.calloc.free(info);
+    } catch (_) {}
+  }
+
+  void _stopTaskbarFlash() {
+    try {
+      final hwnd = _findMainWindow();
+      if (hwnd == 0) return;
+      final info = ffi_alloc.calloc<_Flashwinfo>();
+      info.ref.cbSize = ffi.sizeOf<_Flashwinfo>();
+      info.ref.hwnd = ffi.Pointer<ffi.Void>.fromAddress(hwnd);
+      info.ref.dwFlags = 0; // FLASHW_STOP
+      info.ref.uCount = 0;
+      info.ref.dwTimeout = 0;
+      _flashWindowEx(info);
+      ffi_alloc.calloc.free(info);
+    } catch (_) {}
+  }
+
+  Future<void> _updateTrayBadge() async {
+    if (!_isDesktopWindows || !_trayReady) return;
+    try {
+      if (unreadCount <= 0) {
+        await tray.trayManager.setIcon('assets/tray_icon.ico');
+        await tray.trayManager.setToolTip('Anysend');
+        return;
+      }
+      _badgeActive = true;
+      final bytes = await _renderTrayBadgePng(unreadCount);
+      if (bytes == null) return;
+      final tmp = await getTemporaryDirectory();
+      final f = File(p.join(tmp.path, 'anysend_tray_badge.png'));
+      await f.writeAsBytes(bytes, flush: true);
+      await tray.trayManager.setIcon(f.path);
+      await tray.trayManager.setToolTip('Anysend ($unreadCount 条未读)');
+    } catch (e) {
+      debugPrint('tray badge update failed: $e');
+    }
+  }
+
+  Future<Uint8List?> _renderTrayBadgePng(int count) async {
+    const side = 64.0;
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder, ui.Rect.fromLTWH(0, 0, side, side));
+    canvas.drawCircle(
+      const ui.Offset(side / 2, side / 2),
+      side / 2 - 1,
+      ui.Paint()..color = const ui.Color(0xFF2563EB),
+    );
+    final label = count > 99 ? '99+' : '$count';
+    final fontSize = label.length > 2
+        ? 20.0
+        : (label.length > 1 ? 26.0 : 30.0);
+    final builder = ui.ParagraphBuilder(
+          ui.ParagraphStyle(textAlign: ui.TextAlign.center, fontSize: fontSize),
+        )
+      ..pushStyle(
+        ui.TextStyle(color: const ui.Color(0xFFFFFFFF), fontSize: fontSize),
+      )
+      ..addText(label);
+    final paragraph = builder.build();
+    paragraph.layout(const ui.ParagraphConstraints(width: side));
+    canvas.drawParagraph(paragraph, ui.Offset(0, (side - paragraph.height) / 2));
+    final picture = recorder.endRecording();
+    final img = await picture.toImage(64, 64);
+    final data = await img.toByteData(format: ui.ImageByteFormat.png);
+    return data?.buffer.asUint8List();
   }
 
   Future<void> showMainWindow() async {

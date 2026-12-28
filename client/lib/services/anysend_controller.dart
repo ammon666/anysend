@@ -600,6 +600,17 @@ class AnysendController extends ChangeNotifier {
           body: msg.text,
         ),
       );
+      // Windows：任务栏闪烁 + 托盘未读角标（前台时不打扰）。
+      if (msg.msgType == 'text' || msg.msgType == 'file_offer') {
+        shell.notifyIncomingUnread();
+      }
+      // Windows：图片/文件自动下载到本地下载目录。
+      if (msg.msgType == 'file_offer' &&
+          msg.fileOffer != null &&
+          !kIsWeb &&
+          Platform.isWindows) {
+        unawaited(_autoDownloadIncomingFile(msg));
+      }
     }
     notifyListeners();
   }
@@ -936,8 +947,20 @@ class AnysendController extends ChangeNotifier {
       offer.fileKeyBase64!,
     );
 
-    final dir = await getApplicationDocumentsDirectory();
-    final saveDir = Directory(p.join(dir.path, 'Anysend'));
+    final Directory baseDir;
+    if (!kIsWeb && Platform.isWindows) {
+      final downloads = await getDownloadsDirectory();
+      baseDir = Directory(
+        downloads?.path ??
+            p.join(
+              Platform.environment['USERPROFILE'] ?? r'C:\Users\Public',
+              'Downloads',
+            ),
+      );
+    } else {
+      baseDir = await getApplicationDocumentsDirectory();
+    }
+    final saveDir = Directory(p.join(baseDir.path, 'Anysend'));
     if (!saveDir.existsSync()) {
       saveDir.createSync(recursive: true);
     }
@@ -967,6 +990,30 @@ class AnysendController extends ChangeNotifier {
     return savePath;
   }
 
+  /// Windows 端收到的图片/文件自动下载（去重，失败静默，保留手动下载入口）。
+  final Set<String> _autoDownloadInFlight = {};
+
+  Future<void> _autoDownloadIncomingFile(ChatMessage msg) async {
+    final offer = msg.fileOffer;
+    if (offer == null ||
+        offer.blobId == null ||
+        (offer.localPath != null && offer.localPath!.isNotEmpty)) {
+      return;
+    }
+    if (!_autoDownloadInFlight.add(msg.msgId)) return;
+    try {
+      final current = messages.firstWhere(
+        (m) => m.msgId == msg.msgId,
+        orElse: () => msg,
+      );
+      final path = await downloadAndDecryptOfflineFile(current);
+      debugPrint('auto downloaded ${offer.fileName} -> $path');
+    } catch (e) {
+      debugPrint('auto download failed for ${msg.msgId}: $e');
+    } finally {
+      _autoDownloadInFlight.remove(msg.msgId);
+    }
+  }
   List<DeviceInfo> _resolveTargetDevices({
     String? targetUserId,
     String? groupId,
