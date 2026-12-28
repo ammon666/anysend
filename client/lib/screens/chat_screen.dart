@@ -3,8 +3,10 @@ import 'dart:typed_data';
 
 import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/app_models.dart';
@@ -747,10 +749,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
               child: m.msgType == 'file_offer' && m.fileOffer != null
                   ? _buildFileCard(context, m, textColor)
-                  : SelectableText(
-                      m.text,
-                      style: TextStyle(color: textColor, fontSize: 15),
-                    ),
+                  : _LinkifiedText(m.text, color: textColor),
             ),
           ),
           const SizedBox(height: 2),
@@ -859,5 +858,74 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
       ],
     );
+  }
+}
+
+/// 消息文本渲染：http/https 链接识别为可点击超链接，
+/// 点击用系统默认浏览器打开（externalApplication，不进内嵌 webview）。
+class _LinkifiedText extends StatelessWidget {
+  const _LinkifiedText(this.text, {required this.color});
+
+  final String text;
+  final Color color;
+
+  static final RegExp _urlRegExp = RegExp(
+    r'https?://[^\s<>"\)\]\)\u3011\u300d]+',
+    caseSensitive: false,
+  );
+
+  static final RegExp _tailPunct = RegExp(r'[.,;:!?\)\]\u3011\u300d\u3001\u3002\uff09\uff1b\uff0c]$');
+
+  String _trimTail(String u) {
+    while (u.isNotEmpty && _tailPunct.hasMatch(u)) {
+      u = u.substring(0, u.length - 1);
+    }
+    return u;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final base = TextStyle(color: color, fontSize: 15);
+    final spans = <InlineSpan>[];
+    var start = 0;
+    for (final m in _urlRegExp.allMatches(text)) {
+      if (m.start < start) continue;
+      final url = _trimTail(m.group(0)!);
+      if (url.isEmpty) {
+        start = m.end;
+        continue;
+      }
+      if (m.start > start) {
+        spans.add(TextSpan(text: text.substring(start, m.start)));
+      }
+      spans.add(
+        TextSpan(
+          text: url,
+          style: const TextStyle(
+            color: Color(0xFF2563EB),
+            decoration: TextDecoration.underline,
+            decorationColor: Color(0xFF2563EB),
+          ),
+          recognizer: TapGestureRecognizer()
+            ..onTap = () => _openUrl(url),
+        ),
+      );
+      start = m.start + url.length;
+    }
+    if (spans.isEmpty) {
+      return SelectableText(text, style: base);
+    }
+    if (start < text.length) {
+      spans.add(TextSpan(text: text.substring(start)));
+    }
+    return SelectableText.rich(TextSpan(style: base, children: spans));
+  }
+
+  Future<void> _openUrl(String url) async {
+    try {
+      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    } catch (_) {
+      // 无法打开时静默忽略，链接文本仍保留。
+    }
   }
 }
