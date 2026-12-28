@@ -63,7 +63,7 @@
 
 一个人可以同时拥有手机、笔记本、台式机等多台设备，因此必须区分 **`User`** 与 **`Device`**。v2 起，注册只认数据库邀请码，设备绑定只认「绑定 Token」：
 
-- **`users`**：`user_id`、`username`（唯一，小写字母/数字/下划线）、`password_hash`、`ntfy_topic`（每个用户独立随机 topic）、`created_at`。v2 起不再有全局 `display_name` 与 `role` 字段，发送方昵称随消息携带（`offline_messages.from_display_name`），管理权限只由「管理员会话」区分。
+- **`users`**：`user_id`、`username`（唯一，字母（区分大小写）/数字/下划线）、`password_hash`、`ntfy_topic`（每个用户独立随机 topic）、`created_at`。v2 起不再有全局 `display_name` 与 `role` 字段，发送方昵称随消息携带（`offline_messages.from_display_name`），管理权限只由「管理员会话」区分。
 - **`devices`**：`device_id`、`user_id`、`device_name`、`platform`（`android` / `windows`）、`public_key`（X25519 公钥 Base64，用于信封加密）、`iroh_endpoint_id`（Phase 2 起由客户端经 `PUT /api/v1/me/endpoint` 上报）、`token_hash`（设备会话 Token `ast_...` 的 SHA-256）、`binding_token`（绑定成功后挂到设备名下的绑定 Token，用于恢复登录）、`disabled`（禁用开关）、`last_seen_at`。同一用户下设备名唯一。
 - **`invite_codes`**：管理员签发的一次性/限次邀请码（`code`、`max_uses`、`used_count`、`note`、`expire_at`），**注册只认这里的码**；`ADMIN_TOKEN` 在注册接口里只是普通字符串，绝不会命中。
 - **`binding_tokens`**：`token_id`、`token_hash`（SHA-256）、`user_id`、`device_name`、`expire_at`（签发后 24 小时内有效）、`used_at`、`revoked_at`。Token 原文是 HS256 JWT，payload 内嵌 `server`（服务地址）、`user_id`、`device_name`、`jti`、`exp`，客户端粘贴后自行解析出服务地址，无需再填 Hub 地址。
