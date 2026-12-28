@@ -68,14 +68,14 @@ async fn user_page() -> Html<&'static str> {
 // ------------------------------ 注册 / 登录 ------------------------------
 
 fn validate_username(username: &str) -> Result<String, ApiError> {
-    let name = username.trim().to_lowercase();
+    let name = username.trim().to_string();
     if name.len() < 2 || name.len() > 32 {
         return Err(api_err(StatusCode::BAD_REQUEST, "用户名长度需在 2~32 之间"));
     }
-    if !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+    if !name.chars().all(|c| c.is_ascii_alphabetic() || c.is_ascii_digit() || c == '_') {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
-            "用户名只能包含小写字母、数字和下划线",
+            "用户名只能包含字母（区分大小写）、数字和下划线",
         ));
     }
     Ok(name)
@@ -134,14 +134,24 @@ async fn web_register(
     let user = db::create_user(&conn, &username, &password_hash)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     tracing::info!("新用户注册成功: {} ({})", user.username, user.user_id);
-    Ok(Json(json!({ "ok": true, "user": user })))
+    let cookie = issue_user_session(&state.config, &user.user_id)?;
+    let mut resp =
+        (StatusCode::OK, Json(json!({ "ok": true, "user": user }))).into_response();
+    if let Ok(v) = header::HeaderValue::from_str(&cookie_header(
+        USER_SESSION_COOKIE,
+        &cookie,
+        24 * 3600,
+    )) {
+        resp.headers_mut().append(header::SET_COOKIE, v);
+    }
+    Ok(resp)
 }
 
 async fn user_login(
     State(state): State<AppState>,
     Json(req): Json<UserLoginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let username = req.username.trim().to_lowercase();
+    let username = req.username.trim().to_string();
     let pair = {
         let conn = state
             .db
@@ -290,15 +300,8 @@ async fn bind_device(
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
             .ok_or_else(|| api_err(StatusCode::FORBIDDEN, "绑定 Token 无效、已使用或已过期"))?
     };
-
-    // 优先用客户端携带的设备名，否则用生成 Token 时登记的名字
-    let device_name = req
-        .device_name
-        .as_ref()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&bound_device_name)
-        .to_string();
+    // 设备名以生成 Token 时登记的名字为准（客户端不再填写设备名）
+    let device_name = bound_device_name;
 
     let user = {
         let conn = state

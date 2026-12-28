@@ -70,6 +70,8 @@ document.getElementById('f').addEventListener('submit', async (e) => {
       document.getElementById('form-card').style.display = 'none';
       document.getElementById('ok-msg').textContent = '用户名：' + (data.user && data.user.username || '');
       document.getElementById('ok-card').style.display = '';
+      setTimeout(() => location.replace('/user'), 800);
+
       return;
     }
     err.textContent = data.error || '注册失败';
