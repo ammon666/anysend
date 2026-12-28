@@ -26,25 +26,36 @@ class ApiService {
     return jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
   }
 
-  Future<Map<String, dynamic>> registerDevice({
+  /// 从绑定 Token（HS256 JWT）payload 中解析服务地址；无效返回 null
+  String? parseServerFromBindingToken(String token) {
+    final parts = token.trim().split('.');
+    if (parts.length != 3) return null;
+    try {
+      final payload = jsonDecode(
+              utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))))
+          as Map<String, dynamic>;
+      final server = payload['server'] as String?;
+      if (server == null || server.isEmpty) return null;
+      return server;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 唯一入网通道：绑定 Token 核验 → 生成 device_id → 拉取配置
+  Future<Map<String, dynamic>> bindDevice({
     required String serverUrl,
-    required String inviteCode,
-    required String username,
-    required String displayName,
-    required String deviceId,
+    required String bindingToken,
     required String deviceName,
     required String platform,
     required String publicKey,
   }) async {
     final resp = await _client
         .post(
-          Uri.parse('${_normalize(serverUrl)}/api/v1/auth/register'),
+          Uri.parse('${_normalize(serverUrl)}/api/v1/auth/bind'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({
-            'invite_code': inviteCode.trim(),
-            'username': username.trim(),
-            'display_name': displayName.trim(),
-            'device_id': deviceId,
+            'binding_token': bindingToken.trim(),
             'device_name': deviceName.trim(),
             'platform': platform,
             'public_key': publicKey,
@@ -53,7 +64,7 @@ class ApiService {
         .timeout(const Duration(seconds: 12));
     final body = utf8.decode(resp.bodyBytes);
     if (resp.statusCode != 200) {
-      throw Exception('注册失败 (${resp.statusCode}): $body');
+      throw Exception('绑定失败 (${resp.statusCode}): $body');
     }
     return jsonDecode(body) as Map<String, dynamic>;
   }
@@ -267,53 +278,6 @@ class ApiService {
         .toList();
   }
 
-  Future<WebhookEndpoint> createWebhook(
-    ClientSession session, {
-    required String name,
-    required String targetType,
-    required String targetId,
-  }) async {
-    final resp = await _client
-        .post(
-          Uri.parse('${_normalize(session.serverUrl)}/api/v1/admin/webhooks'),
-          headers: _authHeaders(session.deviceToken),
-          body: jsonEncode({
-            'name': name,
-            'target_type': targetType,
-            'target_id': targetId,
-          }),
-        )
-        .timeout(const Duration(seconds: 8));
-    if (resp.statusCode != 200) {
-      throw Exception('创建 Webhook 失败: ${utf8.decode(resp.bodyBytes)}');
-    }
-    return WebhookEndpoint.fromJson(
-      jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>,
-    );
-  }
-
-  Future<String> createInviteCode(
-    ClientSession session, {
-    int maxUses = 5,
-    String note = '',
-  }) async {
-    final resp = await _client
-        .post(
-          Uri.parse('${_normalize(session.serverUrl)}/api/v1/admin/invites'),
-          headers: _authHeaders(session.deviceToken),
-          body: jsonEncode({
-            'max_uses': maxUses,
-            'note': note,
-            'expire_hours': 168,
-          }),
-        )
-        .timeout(const Duration(seconds: 8));
-    if (resp.statusCode != 200) {
-      throw Exception('生成邀请码失败: ${utf8.decode(resp.bodyBytes)}');
-    }
-    final j = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-    return j['code'] as String;
-  }
   // ------------------------- Phase 2：群聊管理 / P2P 寻址上报 -------------------------
 
   Future<GroupInfo> updateGroup(

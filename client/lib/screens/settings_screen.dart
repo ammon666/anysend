@@ -37,99 +37,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Future<void> _createInvite() async {
-    final c = widget.controller;
-    if (c.session == null) return;
-    try {
-      final code = await c.api.createInviteCode(c.session!, maxUses: 5);
-      await _copy(code, '邀请码: $code');
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('$e')),
-      );
-    }
-  }
-
-  Future<void> _createWebhook() async {
-    final c = widget.controller;
-    if (c.session == null) return;
-    final nameCtrl = TextEditingController();
-    String targetType = 'user';
-    String targetId = c.session!.userId;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => AlertDialog(
-          title: const Text('创建 Webhook 接收地址'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: '名称 (如 NAS告警 / GitHub)',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                initialValue: targetType,
-                decoration: const InputDecoration(
-                  labelText: '投递目标',
-                  border: OutlineInputBorder(),
-                ),
-                items: const [
-                  DropdownMenuItem(value: 'user', child: Text('我自己的所有设备')),
-                  DropdownMenuItem(value: 'broadcast', child: Text('全体成员广播')),
-                ],
-                onChanged: (v) {
-                  setState(() {
-                    targetType = v ?? 'user';
-                    targetId = targetType == 'user' ? c.session!.userId : '';
-                  });
-                },
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                if (nameCtrl.text.trim().isEmpty) return;
-                try {
-                  await c.api.createWebhook(
-                    c.session!,
-                    name: nameCtrl.text.trim(),
-                    targetType: targetType,
-                    targetId: targetId,
-                  );
-                  await c.refreshWebhooks();
-                  if (ctx.mounted) Navigator.pop(ctx);
-                } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context)
-                        .showSnackBar(SnackBar(content: Text('$e')));
-                  }
-                }
-              },
-              child: const Text('创建'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
     final s = c.session!;
-    final isAdmin = s.role == 'admin';
     final shell = PlatformShellService.instance;
 
     return ListenableBuilder(
@@ -148,7 +59,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Text('当前设备信息',
                         style: Theme.of(context).textTheme.titleMedium),
                     const SizedBox(height: 8),
-                    SelectableText('用户：${s.displayName} (@${s.username}) [${s.role}]'),
+                    SelectableText('用户：@${s.username} [${s.role}]'),
                     SelectableText('设备：${s.deviceName} (${s.platform})'),
                     SelectableText('Device ID：${s.deviceId}'),
                     SelectableText('Hub 地址：${s.serverUrl}'),
@@ -210,18 +121,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       children: [
                         Text('Webhook 接收地址',
                             style: Theme.of(context).textTheme.titleMedium),
-                        if (isAdmin)
-                          TextButton.icon(
-                            onPressed: _createWebhook,
-                            icon: const Icon(Icons.add),
-                            label: const Text('新建'),
-                          ),
                       ],
                     ),
                     if (c.webhooks.isEmpty)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 8),
-                        child: Text('暂无可用 Webhook（管理员可点击新建）'),
+                        child: Text('暂无可用 Webhook（管理员可在 /admin 页创建）'),
                       )
                     else
                       ...c.webhooks.map(
@@ -376,14 +281,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                 ),
-              ),
-            ],
-            if (isAdmin) ...[
-              const SizedBox(height: 12),
-              FilledButton.tonalIcon(
-                onPressed: _createInvite,
-                icon: const Icon(Icons.vpn_key_outlined),
-                label: const Text('生成新邀请码（可用 5 次 / 7 天有效）'),
               ),
             ],
             const SizedBox(height: 16),

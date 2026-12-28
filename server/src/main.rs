@@ -304,7 +304,7 @@ async fn send_message(
                     &conn,
                     &req.to_device_id,
                     &env,
-                    admin::effective_retention_secs(&conn, &state.config),
+                    admin::effective_retention_secs(&conn),
                 )
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 

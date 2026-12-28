@@ -107,7 +107,7 @@ async fn admin_page(
     if !verify_admin_session(&headers, &state.config) {
         return Err(Redirect::to("/admin/login"));
     }
-    Html(include_str!("admin.html"))
+    Ok(Html(include_str!("admin.html")))
 }
 
 // ------------------------------ 统计 / 用户 / 设备 ------------------------------
@@ -188,10 +188,10 @@ async fn admin_delete_user(
         let mut stmt = conn
             .prepare("SELECT device_id FROM devices WHERE user_id = ?1")
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        stmt.query_map([&user_id], |r| r.get(0))
-            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-            .filter_map(|r| r.ok())
-            .collect()
+        let mapped = stmt
+            .query_map([&user_id], |r| r.get(0))
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        mapped.filter_map(|r| r.ok()).collect()
     };
     let mut deleted_devices = 0;
     for device_id in &devices {
@@ -477,7 +477,7 @@ async fn admin_put_settings(
         db::set_setting(&conn, SETTING_RETENTION_DAYS, &days.to_string())
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
-    admin_get_settings(headers, state).await
+    admin_get_settings(headers, State(state)).await
 }
 
 /// 离线消息/文件过期秒数（管理设置 retention_days，默认 7 天）

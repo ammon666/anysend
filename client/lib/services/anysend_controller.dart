@@ -107,27 +107,25 @@ class AnysendController extends ChangeNotifier {
     return t;
   }
 
-  Future<void> registerAndLogin({
-    required String serverUrl,
-    required String inviteCode,
-    required String username,
-    required String displayName,
+  /// 唯一入网通道：粘贴绑定 Token（内含服务地址）→ 解析 → 调绑定 API → 建立 session
+  Future<void> bindWithToken({
+    required String bindingToken,
     required String deviceName,
   }) async {
+    final serverUrl = api.parseServerFromBindingToken(bindingToken);
+    if (serverUrl == null) {
+      throw Exception('Token 无效：无法解析服务地址，请复制完整的绑定 Token');
+    }
     final identity = await crypto.generateIdentity();
     final platform = Platform.isAndroid
         ? 'android'
         : Platform.isWindows
         ? 'windows'
         : Platform.operatingSystem;
-    final deviceId = 'dev_${_uuid.v4().replaceAll('-', '').substring(0, 12)}';
 
-    final res = await api.registerDevice(
+    final res = await api.bindDevice(
       serverUrl: serverUrl,
-      inviteCode: inviteCode,
-      username: username,
-      displayName: displayName,
-      deviceId: deviceId,
+      bindingToken: bindingToken,
       deviceName: deviceName,
       platform: platform,
       publicKey: identity.publicKeyBase64,
@@ -135,12 +133,13 @@ class AnysendController extends ChangeNotifier {
 
     final userJson = res['user'] as Map<String, dynamic>;
     final devJson = res['device'] as Map<String, dynamic>;
+    final username = userJson['username'] as String;
 
     session = ClientSession(
-      serverUrl: serverUrl.trim().replaceAll(RegExp(r'/+$'), ''),
+      serverUrl: serverUrl,
       userId: userJson['user_id'] as String,
-      username: userJson['username'] as String,
-      displayName: userJson['display_name'] as String,
+      username: username,
+      displayName: userJson['display_name'] as String? ?? username,
       role: userJson['role'] as String? ?? 'member',
       deviceId: devJson['device_id'] as String,
       deviceName: devJson['device_name'] as String,

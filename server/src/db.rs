@@ -13,7 +13,8 @@ pub fn hash_token(token: &str) -> String {
 
 /// 密码哈希：`salt$hash`（随机 16 字节盐，SHA-256）
 pub fn hash_password(password: &str) -> String {
-    let salt = Uuid::new_v4().as_bytes();
+    let binding = Uuid::new_v4();
+    let salt = binding.as_bytes();
     let mut hasher = Sha256::new();
     hasher.update(salt);
     hasher.update(b"$");

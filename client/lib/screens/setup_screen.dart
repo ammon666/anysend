@@ -2,6 +2,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import '../services/anysend_controller.dart';
 
+/// 入网唯一通道：从 /user 页生成并复制绑定 Token，粘贴到这里完成设备绑定。
+/// Token（JWT payload）内含服务地址，无需手填服务器地址；
+/// 注册新用户请到 /register（需管理员生成的邀请码）。
 class SetupScreen extends StatefulWidget {
   final AnysendController controller;
   const SetupScreen({super.key, required this.controller});
@@ -11,10 +14,7 @@ class SetupScreen extends StatefulWidget {
 }
 
 class _SetupScreenState extends State<SetupScreen> {
-  final _serverCtrl = TextEditingController(text: 'https://hub.example.com');
-  final _inviteCtrl = TextEditingController();
-  final _usernameCtrl = TextEditingController();
-  final _displayCtrl = TextEditingController();
+  final _tokenCtrl = TextEditingController();
   final _deviceCtrl = TextEditingController(
     text: Platform.isAndroid
         ? 'Android 手机'
@@ -24,6 +24,21 @@ class _SetupScreenState extends State<SetupScreen> {
   );
   bool _submitting = false;
   String? _error;
+  String? _serverUrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _tokenCtrl.addListener(_onTokenChanged);
+  }
+
+  void _onTokenChanged() {
+    final server =
+        widget.controller.api.parseServerFromBindingToken(_tokenCtrl.text);
+    if (server != _serverUrl) {
+      setState(() => _serverUrl = server);
+    }
+  }
 
   Future<void> _submit() async {
     setState(() {
@@ -31,13 +46,8 @@ class _SetupScreenState extends State<SetupScreen> {
       _error = null;
     });
     try {
-      await widget.controller.registerAndLogin(
-        serverUrl: _serverCtrl.text,
-        inviteCode: _inviteCtrl.text,
-        username: _usernameCtrl.text,
-        displayName: _displayCtrl.text.isEmpty
-            ? _usernameCtrl.text
-            : _displayCtrl.text,
+      await widget.controller.bindWithToken(
+        bindingToken: _tokenCtrl.text,
         deviceName: _deviceCtrl.text,
       );
     } catch (e) {
@@ -49,10 +59,8 @@ class _SetupScreenState extends State<SetupScreen> {
 
   @override
   void dispose() {
-    _serverCtrl.dispose();
-    _inviteCtrl.dispose();
-    _usernameCtrl.dispose();
-    _displayCtrl.dispose();
+    _tokenCtrl.removeListener(_onTokenChanged);
+    _tokenCtrl.dispose();
     _deviceCtrl.dispose();
     super.dispose();
   }
@@ -94,44 +102,35 @@ class _SetupScreenState extends State<SetupScreen> {
                     ),
                     const SizedBox(height: 24),
                     TextField(
-                      controller: _serverCtrl,
+                      controller: _tokenCtrl,
+                      maxLines: 3,
                       decoration: const InputDecoration(
-                        labelText: 'Hub 服务器地址',
-                        hintText: 'https://hub.yourdomain.com',
-                        prefixIcon: Icon(Icons.dns_outlined),
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _inviteCtrl,
-                      decoration: const InputDecoration(
-                        labelText: '邀请码 (或管理员 Token)',
-                        hintText: 'ANY-XXXXXXXX',
+                        labelText: '绑定 Token',
+                        hintText: '粘贴 /user 页生成的绑定 Token',
                         prefixIcon: Icon(Icons.vpn_key_outlined),
                         border: OutlineInputBorder(),
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _usernameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: '用户名 (英文字母/数字)',
-                        hintText: 'zhangsan',
-                        prefixIcon: Icon(Icons.person_outline),
-                        border: OutlineInputBorder(),
+                    if (_serverUrl != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Row(
+                          children: [
+                            Icon(Icons.dns_outlined,
+                                size: 16, color: cs.onSurfaceVariant),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                '服务地址：$_serverUrl',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _displayCtrl,
-                      decoration: const InputDecoration(
-                        labelText: '显示昵称',
-                        hintText: '张三',
-                        prefixIcon: Icon(Icons.badge_outlined),
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
                     const SizedBox(height: 12),
                     TextField(
                       controller: _deviceCtrl,
@@ -158,7 +157,16 @@ class _SetupScreenState extends State<SetupScreen> {
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.login_rounded),
-                      label: Text(_submitting ? '正在连接并绑定设备...' : '绑定设备并进入'),
+                      label: Text(_submitting ? '正在绑定设备...' : '绑定设备并进入'),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '没有账号？在浏览器打开 /register 用邀请码注册，'
+                      '再登录 /user 生成绑定 Token。',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
                     ),
                   ],
                 ),

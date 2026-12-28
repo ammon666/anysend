@@ -6,6 +6,7 @@ use crate::auth::{
     require_user_session, USER_SESSION_COOKIE, ApiError,
 };
 use crate::db;
+use crate::jwt;
 use crate::models::{
     BindDeviceRequest, BindDeviceResponse, BindingTokenRow, ChangePasswordRequest,
     ChangeUsernameRequest, CreateBindingTokenRequest, DeviceInfo, RenameDeviceRequest,
@@ -315,9 +316,17 @@ async fn create_binding_token(
     }
 
     let token_id = db::new_binding_token_id();
-    let token = format!("abt_{}", Uuid::new_v4().simple());
     let now = Utc::now().timestamp();
     let expire_at = now + 24 * 3600;
+    // Token 采用 HS256 JWT，payload 内含服务地址，客户端粘贴后自行解析
+    let secret = jwt::derive_secret(&state.config.admin_token, "binding");
+    let token = jwt::sign_token(&secret, &json!({
+        "server": state.config.public_url.trim_end_matches('/'),
+        "user_id": user.user_id,
+        "device_name": device_name,
+        "jti": token_id,
+        "exp": expire_at,
+    }));
     {
         let conn = state
             .db
