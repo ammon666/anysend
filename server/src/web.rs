@@ -42,6 +42,10 @@ pub fn router() -> Router<AppState> {
             put(rename_my_device).delete(unbind_my_device),
         )
         .route(
+            "/api/v1/user/devices/{device_id}/binding-token",
+            get(my_device_binding_token),
+        )
+        .route(
             "/api/v1/user/binding-tokens",
             post(create_binding_token).get(list_binding_tokens),
         )
@@ -196,6 +200,24 @@ async fn user_me(
 // ------------------------------ 绑定 Token ------------------------------
 
 /// 客户端唯一注册通道：粘贴绑定 Token → 解析服务地址 → POST 本接口核验并建设备
+/// 用户页：取自己某台设备的绑定 Token（复制后可重新登录恢复原 device_id）
+async fn my_device_binding_token(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(device_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let user = require_user_session(&headers, &state)?;
+    let token = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::get_device_binding_token(&conn, &user.user_id, &device_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
+    Ok(Json(json!({ "binding_token": token })))
+}
+
 async fn bind_device(
     State(state): State<AppState>,
     Json(req): Json<BindDeviceRequest>,
@@ -208,6 +230,56 @@ async fn bind_device(
         return Err(api_err(StatusCode::BAD_REQUEST, "缺少设备公钥"));
     }
 
+    // 恢复路径：该 Token 曾成功绑定某台设备 → 直接恢复原 device_id，不新建设备。
+    // Token 过期/已使用不影响恢复，只要 Token 原文与设备记录匹配（解绑/删除设备后自然失效）。
+    if let Some(device) = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::find_device_by_binding_token(&conn, token)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    } {
+        let user = {
+            let conn = state
+                .db
+                .lock()
+                .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+            db::get_user_by_id(&conn, &device.user_id)
+                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                .ok_or_else(|| api_err(StatusCode::FORBIDDEN, "绑定 Token 所属用户不存在"))?
+        };
+        let device_token = format!("ast_{}", Uuid::new_v4().simple());
+        {
+            let conn = state
+                .db
+                .lock()
+                .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+            db::restore_device(
+                &conn,
+                &device.device_id,
+                req.platform.trim().to_lowercase().as_str(),
+                req.public_key.trim(),
+                req.iroh_endpoint_id.as_deref(),
+                &db::hash_token(&device_token),
+            )
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        tracing::info!(
+            "设备通过绑定 Token 恢复登录: user={} device={} ({})",
+            user.username,
+            device.device_name,
+            device.device_id
+        );
+        return Ok(Json(BindDeviceResponse {
+            ntfy_topic: user.ntfy_topic.clone(),
+            user,
+            device,
+            device_token,
+            relay_url: state.config.relay_url.clone(),
+            ntfy_public_url: state.config.ntfy_public_url.clone(),
+        }));
+    }
     let token_hash = db::hash_token(token);
     let (user_id, bound_device_name) = {
         let conn = state
@@ -258,6 +330,7 @@ async fn bind_device(
             req.public_key.trim(),
             req.iroh_endpoint_id.as_deref(),
             &db::hash_token(&device_token),
+            token,
         )
         .map_err(|e| match e {
             rusqlite::Error::SqliteFailure(err, _)

@@ -130,6 +130,7 @@ function renderDevices(devices) {
       <div class="name"><span class="dot ${d.online ? 'on' : 'off'}"></span>${esc(d.device_name)}</div>
       <div class="meta">${esc(d.platform || '未知平台')} · ${d.online ? '在线' : '离线'} · 最后活跃 ${new Date(d.last_seen_at * 1000).toLocaleString()}</div>
       <div class="ops">
+        <button class="ghost" onclick="copyDevToken('${esc(d.device_id)}')">复制Token</button>
         <button class="ghost" onclick="renameDev('${esc(d.device_id)}')">改名</button>
         <button class="danger" onclick="unbindDev('${esc(d.device_id)}')">解绑</button>
       </div>
@@ -146,6 +147,15 @@ window.unbindDev = async (id) => {
   if (!confirm('确定解绑该设备？解绑后它将立即下线，且收不到新消息。')) return;
   try { await api('/api/v1/user/devices/' + id, { method: 'DELETE' }); refresh(); }
   catch (e) { alert(e.message); }
+};
+
+window.copyDevToken = async (id) => {
+  try {
+    const d = await api('/api/v1/user/devices/' + id + '/binding-token');
+    if (!d.binding_token) { alert('该设备没有可复制的绑定 Token'); return; }
+    (navigator.clipboard ? navigator.clipboard.writeText(d.binding_token) : Promise.reject()).catch(() => {});
+    alert('已复制绑定 Token，粘贴到退出/重装后的设备即可恢复登录，device_id 不变。');
+  } catch (e) { alert(e.message); }
 };
 
 async function refresh() { enterMain(await api('/api/v1/auth/me')); }

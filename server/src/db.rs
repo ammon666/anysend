@@ -89,6 +89,7 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
             public_key TEXT NOT NULL,
             iroh_endpoint_id TEXT,
             token_hash TEXT NOT NULL UNIQUE,
+            binding_token TEXT,
             disabled INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             last_seen_at INTEGER NOT NULL,
@@ -96,6 +97,8 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
         );
         CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_user_name
             ON devices(user_id, device_name);
+        CREATE INDEX IF NOT EXISTS idx_devices_binding_token
+            ON devices(binding_token);
 
         CREATE TABLE IF NOT EXISTS invite_codes (
             code TEXT PRIMARY KEY,
@@ -338,6 +341,61 @@ pub fn list_devices_for_user(conn: &Connection, user_id: &str) -> SqlResult<Vec<
     rows.collect()
 }
 
+/// 设备的绑定 Token（仅设备主人可取，用于用户页「复制 Token」重新登录）
+pub fn get_device_binding_token(
+    conn: &Connection,
+    user_id: &str,
+    device_id: &str,
+) -> SqlResult<Option<String>> {
+    conn.query_row(
+        "SELECT binding_token FROM devices WHERE device_id = ?1 AND user_id = ?2",
+        params![device_id, user_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// 恢复登录：按绑定 Token 原文精确匹配已绑定的设备（不看过期/已用状态）
+pub fn find_device_by_binding_token(conn: &Connection, token: &str) -> SqlResult<Option<DeviceInfo>> {
+    conn.query_row(
+        "SELECT device_id, user_id, device_name, platform, public_key, iroh_endpoint_id, last_seen_at
+         FROM devices WHERE binding_token = ?1 AND disabled = 0",
+        params![token],
+        |r| {
+            Ok(DeviceInfo {
+                device_id: r.get(0)?,
+                user_id: r.get(1)?,
+                device_name: r.get(2)?,
+                platform: r.get(3)?,
+                public_key: r.get(4)?,
+                iroh_endpoint_id: r.get(5)?,
+                last_seen_at: r.get(6)?,
+                online: false,
+            })
+        },
+    )
+    .optional()
+}
+
+/// 恢复登录时更新设备凭据：轮换设备 Token、写入重装后重新生成的密钥与平台信息
+pub fn restore_device(
+    conn: &Connection,
+    device_id: &str,
+    platform: &str,
+    public_key: &str,
+    iroh_endpoint_id: Option<&str>,
+    token_hash: &str,
+) -> SqlResult<()> {
+    let now = Utc::now().timestamp();
+    conn.execute(
+        "UPDATE devices
+         SET platform = ?1, public_key = ?2, iroh_endpoint_id = ?3, token_hash = ?4, last_seen_at = ?5
+         WHERE device_id = ?6",
+        params![platform, public_key, iroh_endpoint_id, token_hash, now, device_id],
+    )?;
+    Ok(())
+}
+
 pub fn get_device_user_by_token(
     conn: &Connection,
     token: &str,
@@ -389,9 +447,9 @@ pub fn bind_device(
     let device_id = format!("d_{}", &Uuid::new_v4().simple().to_string()[..12]);
     let now = Utc::now().timestamp();
     conn.execute(
-        "INSERT INTO devices (device_id, user_id, device_name, platform, public_key, iroh_endpoint_id, token_hash, last_seen_at, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![device_id, user_id, device_name, platform, public_key, iroh_endpoint_id, token_hash, now, now],
+        "INSERT INTO devices (device_id, user_id, device_name, platform, public_key, iroh_endpoint_id, token_hash, binding_token, last_seen_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![device_id, user_id, device_name, platform, public_key, iroh_endpoint_id, token_hash, binding_token, now, now],
     )?;
     Ok(DeviceInfo {
         device_id,
