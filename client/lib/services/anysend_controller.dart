@@ -110,7 +110,6 @@ class AnysendController extends ChangeNotifier {
   /// 唯一入网通道：粘贴绑定 Token（内含服务地址）→ 解析 → 调绑定 API → 建立 session
   Future<void> bindWithToken({
     required String bindingToken,
-    required String deviceName,
   }) async {
     final serverUrl = api.parseServerFromBindingToken(bindingToken);
     if (serverUrl == null) {
@@ -126,7 +125,6 @@ class AnysendController extends ChangeNotifier {
     final res = await api.bindDevice(
       serverUrl: serverUrl,
       bindingToken: bindingToken,
-      deviceName: deviceName,
       platform: platform,
       publicKey: identity.publicKeyBase64,
     );

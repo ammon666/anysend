@@ -39,6 +39,21 @@ class _ChatScreenState extends State<ChatScreen> {
   String _query = '';
   final Map<String, Uint8List?> _thumbCache = {};
   bool _sendingFile = false;
+  int _lastMsgCount = -1;
+  bool _autoFollow = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollCtrl.addListener(_onScrollChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+  }
+
+  void _onScrollChanged() {
+    if (!_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    _autoFollow = pos.maxScrollExtent - pos.pixels < 300;
+  }
 
   Future<void> _sendText() async {
     final text = _inputCtrl.text.trim();
@@ -542,6 +557,12 @@ class _ChatScreenState extends State<ChatScreen> {
       builder: (context, _) {
         final all = widget.controller.messagesFor(widget.conversationId);
         final list = filterMessages(all, _query);
+
+        if (list.length != _lastMsgCount) {
+          _lastMsgCount = list.length;
+          if (_autoFollow) _scrollToBottom();
+        }
+
 
         return Scaffold(
           appBar: AppBar(

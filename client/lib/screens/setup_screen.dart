@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import '../services/anysend_controller.dart';
 
@@ -15,13 +14,6 @@ class SetupScreen extends StatefulWidget {
 
 class _SetupScreenState extends State<SetupScreen> {
   final _tokenCtrl = TextEditingController();
-  final _deviceCtrl = TextEditingController(
-    text: Platform.isAndroid
-        ? 'Android 手机'
-        : Platform.isWindows
-            ? 'Windows 电脑'
-            : Platform.localHostname,
-  );
   bool _submitting = false;
   String? _error;
   String? _serverUrl;
@@ -48,7 +40,6 @@ class _SetupScreenState extends State<SetupScreen> {
     try {
       await widget.controller.bindWithToken(
         bindingToken: _tokenCtrl.text,
-        deviceName: _deviceCtrl.text,
       );
     } catch (e) {
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
@@ -61,7 +52,6 @@ class _SetupScreenState extends State<SetupScreen> {
   void dispose() {
     _tokenCtrl.removeListener(_onTokenChanged);
     _tokenCtrl.dispose();
-    _deviceCtrl.dispose();
     super.dispose();
   }
 
@@ -131,15 +121,6 @@ class _SetupScreenState extends State<SetupScreen> {
                           ],
                         ),
                       ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _deviceCtrl,
-                      decoration: const InputDecoration(
-                        labelText: '当前设备名称',
-                        prefixIcon: Icon(Icons.devices_outlined),
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
                     if (_error != null) ...[
                       const SizedBox(height: 12),
                       Text(

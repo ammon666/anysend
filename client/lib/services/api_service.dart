@@ -46,7 +46,6 @@ class ApiService {
   Future<Map<String, dynamic>> bindDevice({
     required String serverUrl,
     required String bindingToken,
-    required String deviceName,
     required String platform,
     required String publicKey,
   }) async {
@@ -56,7 +55,6 @@ class ApiService {
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({
             'binding_token': bindingToken.trim(),
-            'device_name': deviceName.trim(),
             'platform': platform,
             'public_key': publicKey,
           }),
