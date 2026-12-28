@@ -74,7 +74,8 @@ nano .env
 
 `.env` 里与当前 compose 相关的字段：
 - `ANYSEND_HUB_IMAGE`：改为 `ghcr.io/<你的用户名(全小写)>/anysend-hub:latest`
-- `ANYSEND_ADMIN_TOKEN`：改成 32 位以上随机字符串（可用 `openssl rand -hex 24` 生成）；这是管理员令牌，注册时填与它完全一致的值可直接获得 admin 角色
+- `ANYSEND_ADMIN_TOKEN`：改成 32 位以上随机字符串（可用 `openssl rand -hex 24` 生成）；这是**管理员登录 `/admin` 后台用的令牌**，v2 起不再用于注册（注册只认邀请码）
+- `ANYSEND_ADMIN_USERNAME`、`ANYSEND_ADMIN_DISPLAY_NAME`：已废弃，compose 不再引用（管理员身份只由 `ADMIN_TOKEN` 决定）
 - `NTFY_TOKEN`：验证阶段留空即可，跑通并开启 ntfy 鉴权后再填（见第五节）
 - `IROH_RELAY_TOKEN`、`HUB_PUBLIC_URL`、`RELAY_PUBLIC_URL`、`NTFY_PUBLIC_URL`：占位保留；验证版 compose 里 `PUBLIC_URL` / `RELAY_URL` / `NTFY_PUBLIC_URL` 直接写死为公网 IP，不读这几项
 
@@ -105,11 +106,7 @@ docker compose logs anysend-hub
 
 - `anysend-iroh-relay`：日志显示已按 `/config/config.toml` 启动并监听 `0.0.0.0:3340`，**不再出现 `Error: config-path must be a file`**；
 - `anysend-ntfy`：日志显示监听 `:80`，没有崩溃重启；
-- `anysend-hub`：**留意首次启动打印的初始邀请码**：
-```text
-已初始化管理员账号: admin (ntfy_topic=anysend-xxxxxxxxxxxx)
-已生成初始邀请码: ANY-XXXXXXXX
-```
+- `anysend-hub`：v2 起**空库首次启动不再自动创建管理员和初始邀请码**；管理员身份由 `.env` 里的 `ADMIN_TOKEN` 决定（在 `/admin/login` 登录）。若数据目录里是 **v1 旧库，启动会检测到旧结构并整库重建（数据清空，无迁移）**，升级前务必备份 `./data/hub/anysend.db`。
 
 **第二步：确认端口能访问**（Hub 是纯 API 服务，根路径 `/` 没有页面，404 属正常，健康检查用 `/health`）：
 
@@ -188,24 +185,24 @@ curl https://hub.example.com/health
 
 ---
 
-## 六、 客户端首次绑定与使用测试
+## 六、 注册、绑定 Token 与使用测试（v2 流程）
 
-1. 安装 `anysend-android.apk`（手机）和解压运行 `anysend-windows-x64.zip` 中的 `anysend_client.exe`（电脑）。
-2. 首次打开填写：
-   - **Hub 服务器地址**：验证阶段填 `http://149.118.43.128:18080`（切域名后填 `https://hub.example.com`）
-   - **邀请码**：填入你日志里看到的初始邀请码（或填入与 `ADMIN_TOKEN` / `.env` 里 `ANYSEND_ADMIN_TOKEN` 完全相等的值，直接以 admin 身份注册）
-   - **用户名**：如 `admin`（手机和电脑填**相同用户名**，它们会自动归到同一个人的“我的多设备”下）
-   - **显示昵称**：如 `我`
-   - **设备名称**：如 `主力电脑` / `红米手机`
-3. **验证局域网直传**：手机和电脑连同一 Wi-Fi，几秒后右上角会显示 `局域网发现 1 台`，消息气泡角标显示 **`局域网`**，文件不经过 VPS。
-4. **验证离线发送**：把电脑端关掉（或退出），手机端发消息/发文件 → 状态显示 **`离线暂存`**，同时 `ntfy` 会收到唤醒通知；重新打开电脑端 → 自动拉取、解密并弹出记录。
-5. **给他人开通（<50 人）**：管理员在「设置」页点击「生成新邀请码」，把邀请码发给对方注册即可。
+v2 起没有「客户端填邀请码注册」，全流程是：**管理后台开注册 + 发邀请码 → 网页注册 → `/user` 生成绑定 Token → 客户端粘贴 Token 绑定**。
+
+1. **管理端准备**：浏览器打开 `http://149.118.43.128:18080/admin`，粘贴 `ADMIN_TOKEN` 登录；在「配置」打开「允许新用户注册」；在「邀请码」新建一个邀请码（可设使用次数与有效期）。
+2. **注册账号**：浏览器打开 `http://149.118.43.128:18080/register`，填邀请码 + 用户名（小写字母/数字/下划线）+ 密码注册。
+3. **生成绑定 Token**：登录 `http://149.118.43.128:18080/user`（用户名 + 密码），在「添加设备」填设备名生成一个**绑定 Token**（24 小时内有效、一次性），复制 Token。
+4. **客户端绑定**：安装 `anysend-android.apk`（手机）和解压运行 `anysend-windows-x64.zip` 中的 `anysend_client.exe`（电脑），首次打开在设置页**粘贴绑定 Token** 即完成绑定。Token 内已包含服务地址，**无需再填 Hub 地址**；手机和电脑用同一账号各生成一个 Token 绑定，自动归到同一个人的多设备下。
+5. **重新登录 / 换机恢复**：设备退出或重装后，去 `/user` 设备列表点对应设备的「**复制 Token**」，在客户端粘贴**同一个 Token**，即恢复原设备（`device_id` 不变，离线消息记录连续）。解绑设备后该 Token 才失效。
+6. **验证局域网直传**：手机和电脑连同一 Wi-Fi，几秒后右上角会显示 `局域网发现 1 台`，消息气泡角标显示 **`局域网`**，文件不经过 VPS。
+7. **验证离线发送**：把电脑端关掉（或退出），手机端发消息/发文件 → 状态显示 **`离线暂存`**，同时 `ntfy` 会收到唤醒通知；重新打开电脑端 → 自动拉取、解密并弹出记录。
+8. **给他人开通（<50 人）**：管理员在管理后台生成新邀请码发给对方，对方按步骤 2~4 注册并绑定即可。
 
 ---
 
 ## 七、 Webhook 接入测试
 
-管理员在 Anysend 客户端「设置 → Webhook 接收地址 → 新建」创建一个 Webhook（比如命名为 `NAS告警`），复制页面显示的 `curl` 测试命令：
+管理员在管理后台（`/admin`）创建 Webhook（或调用 `POST /api/v1/admin/webhooks`，会话鉴权），复制页面显示的 `curl` 测试命令：
 
 ```bash
 curl -X POST "https://hub.example.com/api/v1/webhooks/wh_xxxxxxxxxxxx" \
@@ -245,29 +242,47 @@ curl -X POST "https://hub.example.com/api/v1/webhooks/wh_xxxxxxxxxxxx" \
 
 ## 九、 管理后台（/admin）
 
-`anysend-hub` 内置管理页面，无需额外部署：
+`anysend-hub` 内置管理页面，无需额外部署。v2 起使用**会话登录**：`ADMIN_TOKEN` 只在登录时比对一次，换取 24 小时 HttpOnly 会话 Cookie；所有管理 API 只认会话，**不再接受 Bearer ADMIN_TOKEN**。
 
-1. 浏览器打开 `http://<VPS_IP>:18080/admin`（或反代域名 `https://hub.example.com/admin`）。
-2. 首次使用在右上角粘贴 `ANYSEND_ADMIN_TOKEN`（即 `.env` 里的 `ANYSEND_ADMIN_TOKEN`，不要修改该变量，改了客户端将无法注册设备）。
-3. 页面顶部标签页可：
+1. 浏览器打开 `http://<VPS_IP>:18080/admin`（或反代域名 `https://hub.example.com/admin`），未登录会跳转到 `/admin/login`，粘贴 `ANYSEND_ADMIN_TOKEN`（即 `.env` 里的 `ANYSEND_ADMIN_TOKEN`）登录。
+2. 页面顶部标签页可：
    - **概览**：用户/设备/群组/离线消息/文件占用等统计；
-   - **用户**：列出用户，删除用户（级联删除其设备、离线消息与文件）；
-   - **设备**：列出设备，禁用/启用、删除设备；
+   - **用户**：删除用户（级联删除其设备、离线消息与文件）；
+   - **设备**：禁用/启用、删除设备；
    - **历史消息**：按设备或用户过滤查看、删除离线消息；
-   - **邀请码**：新建/删除邀请码（也可用现有 `/api/v1/admin/invites` API）；
-   - **配置**：开关「允许新用户注册」、修改历史消息留存天数（覆盖 `EXPIRE_DAYS`，立即生效，无需重启）。
+   - **邀请码**：新建/删除邀请码（注册只认这里的码）；
+   - **配置**：开关「允许新用户注册」（**默认关闭**，需要开放注册时在此打开）、修改历史消息留存天数（覆盖 `EXPIRE_DAYS`，立即生效，无需重启）。
 
-所有管理 API 均使用 `Authorization: Bearer <ANYSEND_ADMIN_TOKEN>`，脚本化调用示例：
+脚本化调用示例（先登录拿 Cookie，再带 Cookie 调 API）：
 
 ```bash
+# 登录并保存会话 Cookie
+curl -s -c /tmp/anysend_admin.cookie -H "Content-Type: application/json" \
+  -d "{\"token\":\"$ANYSEND_ADMIN_TOKEN\"}" http://127.0.0.1:18080/admin/login
 # 查看统计
-curl -s -H "Authorization: Bearer $ANYSEND_ADMIN_TOKEN" http://127.0.0.1:18080/api/v1/admin/stats
+curl -s -b /tmp/anysend_admin.cookie http://127.0.0.1:18080/api/v1/admin/stats
 # 禁用设备
-curl -s -X PATCH -H "Authorization: Bearer $ANYSEND_ADMIN_TOKEN" -H "Content-Type: application/json" \
+curl -s -b /tmp/anysend_admin.cookie -X PATCH -H "Content-Type: application/json" \
   -d '{"disabled": true}' http://127.0.0.1:18080/api/v1/admin/devices/<device_id>
 # 清空某用户的离线消息
-curl -s -X DELETE -H "Authorization: Bearer $ANYSEND_ADMIN_TOKEN" \
-  "http://127.0.0.1:18080/api/v1/admin/messages?user_id=<user_id>"
+curl -s -b /tmp/anysend_admin.cookie -X POST -H "Content-Type: application/json" \
+  -d '{"user_id":"<user_id>"}' http://127.0.0.1:18080/api/v1/admin/messages/delete
 ```
 
-升级 hub 镜像后首次访问 `/admin` 会自动完成数据库迁移（新增 `settings` 表与 `devices.disabled` 列），不影响已有数据。
+**v2 升级注意**：数据库 schema 版本为 2，从 v1 旧库升级时启动检测到旧结构会**整库重建（数据清空，无迁移脚本）**。升级前务必备份 `/opt/anysend/data/hub/anysend.db`，升级后重新走一遍「邀请码注册 → 绑定 Token」流程（见第六节）。
+
+---
+
+## 十、 更新记录（v2 改造）
+
+| Commit | 改动 | 说明 |
+| --- | --- | --- |
+| `5be8585` | 服务端 v2 主体 | 全新 schema（`users` / `devices` / `invite_codes` / `binding_tokens` 等，`user_version=2`，旧库整库重建无迁移）；管理页/用户页改自签 JWT 会话，`ADMIN_TOKEN` 只换管理页会话；注册后门删除，注册只认数据库邀请码且默认关闭；新增 `/register` 注册页与 `/user` 个人中心 + 绑定 API；Webhook 管理移到 `/api/v1/admin/webhooks`。 |
+| `7c6b9b9` | Token JWT 化 + 客户端 | 绑定 Token 改为内嵌服务地址的 HS256 JWT；修首轮 5 个编译错误；客户端设置页只剩「绑定 Token」输入框，删除邀请码 / `ADMIN_TOKEN` / Webhook 注册入口。 |
+| `5ec1e5c` | compose 清理 | 移除废弃的 `ADMIN_USERNAME` / `ADMIN_DISPLAY_NAME`。 |
+| `7cc97c4` | 管理设置接口 | 修并发问题。 |
+| `5924bb4` | 绑定 Token 持久化 | 绑定成功后 Token 挂到设备名下；同 Token 重登恢复原 `device_id`；`/user` 支持「复制 Token」；解绑即失效。 |
+| `eb82185` | SQL 修复 | 修 `bind_device` 缺少 `binding_token` 参数的问题。 |
+| `73e08ae` | SQL 修复 | 修 `users` 建表缺少 `ntfy_topic` 列的问题。 |
+
+**部署与验证（2026-12-28）**：服务端 CI 与 Docker 多架构镜像全绿；VPS 已清库重建重新部署，22 项验证全部 PASS（管理页登录拦截、邀请码一次性、`ADMIN_TOKEN` 不能注册、改用户名/密码立即生效、同 Token 重绑恢复原设备、解绑后 Token 立即失效等）。

@@ -1,4 +1,4 @@
-# Anysend 系统设计文档 (v1.0)
+# Anysend 系统设计文档 (v2.0)
 
 > **定位**：面向小团队/家庭/个人多设备（**人数 < 50**）的开源跨平台互传与轻量聊天软件。
 > 类似 LocalSend 的局域网极速体验 + 互联网跨网传输 + 端到端加密离线消息/文件 + 自建 `ntfy` 无 GMS 推送 + 外部 Webhook 接入。
@@ -15,7 +15,8 @@
 3. **中国大陆无 GMS 友好**：不依赖 Google FCM，自建 **`ntfy`** 作为统一推送网关，同时支持 UnifiedPush、App 打开即增量同步及可选的 Android 前台保活服务。
 4. **轻量自托管（1Panel 友好）**：服务端全部通过 Docker Compose 部署，直接复用已有 **`1panel-network`** 网络，HTTPS/TLS 由 1Panel OpenResty 统一终结，无需引入 Redis/Kafka/MinIO。
 5. **代码托管与编译全在 GitHub**：客户端（Android APK / Windows EXE）与服务端 Docker 镜像（GHCR）均由 GitHub Actions 自动构建。
-6. **Webhook 接入**：暴露带签名/Token 鉴权的 Webhook 接口，可将监控告警、GitHub 通知、NAS 状态、Home Assistant 事件等直接推送到指定用户、群聊或广播通道，并同步触发 `ntfy` 提醒。
+6. **Webhook 接入**：暴露带签名/Token 鉴权的 Webhook 接口，可将监控告警、GitHub 通知、NAS 状态、Home Assistant 事件等直接推送到指定用户、群聊或广播通道，并同步触发 `ntfy` 提醒。Webhook 由管理员在管理后台（会话登录）创建与管理，客户端不再提供 Webhook 注册入口。
+7. **账号体系 v2（邀请码 + 绑定 Token）**：注册只认数据库邀请码（`/register` 网页），`ADMIN_TOKEN` 仅用于登录管理后台；设备绑定一律使用「绑定 Token」（内嵌服务地址的一次性 JWT）。绑定成功后 Token 挂到设备名下，可随时从个人中心复制、用同一 Token 恢复原设备登录。
 
 ---
 
@@ -51,24 +52,34 @@
 
 | 组件 | 镜像/技术栈 | 职责 |
 | :--- | :--- | :--- |
-| **`anysend-hub`** | 自建 Rust (`axum 0.8` + `rusqlite` bundled) | 邀请码准入、用户与多设备公钥目录、WebSocket 在线状态与实时信令、加密离线消息投递与 ACK、加密离线文件分块暂存/引用计数/过期清理、Webhook 接收与分发、调用 `ntfy` 发通知 |
+| **`anysend-hub`** | 自建 Rust (`axum 0.8` + `rusqlite` bundled) | 邀请码注册准入、用户与多设备公钥目录、绑定 Token 签发与恢复登录、WebSocket 在线状态与实时信令、加密离线消息投递与 ACK、加密离线文件分块暂存/引用计数/过期清理、Webhook 接收与分发、调用 `ntfy` 发通知 |
 | **`iroh-relay`** | 官方 `n0computer/iroh-relay` | Phase 2 `iroh` P2P 客户端的加密中继与地址协助（不落盘、不解密业务数据） |
 | **`ntfy`** | 官方 `binwiederhier/ntfy` | 中国大陆无 GMS 环境下的统一推送通知网关，同时兼容 UnifiedPush 标准 |
-| **Anysend 客户端** | Flutter（Android + Windows） | 联系人/设备/群聊 UI、局域网自动发现与直传、Hub 实时通道与离线降级、端到端加密解密、文件分块上传下载、`ntfy` 推送配置与 Webhook 管理 |
+| **Anysend 客户端** | Flutter（Android + Windows） | 联系人/设备/群聊 UI、局域网自动发现与直传、Hub 实时通道与离线降级、端到端加密解密、文件分块上传下载、「绑定 Token」绑定与恢复登录、`ntfy` 推送配置 |
 
 ---
 
 ## 3. 多用户与身份模型（人数 < 50）
 
-一个人可以同时拥有手机、笔记本、台式机等多台设备，因此必须区分 **`User`** 与 **`Device`**：
+一个人可以同时拥有手机、笔记本、台式机等多台设备，因此必须区分 **`User`** 与 **`Device`**。v2 起，注册只认数据库邀请码，设备绑定只认「绑定 Token」：
 
-- **`users`**：`user_id`、`username`（唯一）、`display_name`、`role`（`admin` / `member`）、`ntfy_topic`（每个用户独立随机 topic）、`created_at`
-- **`devices`**：`device_id`、`user_id`、`device_name`、`platform`（`android` / `windows`）、`public_key`（X25519 公钥 Base64，用于信封加密）、`iroh_endpoint_id`（Phase 2 起由客户端经 `PUT /api/v1/me/endpoint` 上报）、`token_hash`（SHA-256）、`last_seen_at`
-- **`invite_codes`**：管理员签发的一次性/限次邀请码，**关闭开放公网注册**，防止陌生人占用服务器资源。
+- **`users`**：`user_id`、`username`（唯一，小写字母/数字/下划线）、`password_hash`、`ntfy_topic`（每个用户独立随机 topic）、`created_at`。v2 起不再有全局 `display_name` 与 `role` 字段，发送方昵称随消息携带（`offline_messages.from_display_name`），管理权限只由「管理员会话」区分。
+- **`devices`**：`device_id`、`user_id`、`device_name`、`platform`（`android` / `windows`）、`public_key`（X25519 公钥 Base64，用于信封加密）、`iroh_endpoint_id`（Phase 2 起由客户端经 `PUT /api/v1/me/endpoint` 上报）、`token_hash`（设备会话 Token `ast_...` 的 SHA-256）、`binding_token`（绑定成功后挂到设备名下的绑定 Token，用于恢复登录）、`disabled`（禁用开关）、`last_seen_at`。同一用户下设备名唯一。
+- **`invite_codes`**：管理员签发的一次性/限次邀请码（`code`、`max_uses`、`used_count`、`note`、`expire_at`），**注册只认这里的码**；`ADMIN_TOKEN` 在注册接口里只是普通字符串，绝不会命中。
+- **`binding_tokens`**：`token_id`、`token_hash`（SHA-256）、`user_id`、`device_name`、`expire_at`（签发后 24 小时内有效）、`used_at`、`revoked_at`。Token 原文是 HS256 JWT，payload 内嵌 `server`（服务地址）、`user_id`、`device_name`、`jti`、`exp`，客户端粘贴后自行解析出服务地址，无需再填 Hub 地址。
 - **`groups` & `group_members`**：轻量群聊（< 50 人采用**客户端扇出 Fan-out**投递，天然支持端到端加密与任意成员离线）。
 - **`offline_messages`**：按目标 `device_id` 存放的密文消息队列，`msg_id` + `to_device_id` 联合唯一，客户端拉取并 ACK 后删除。
-- **`offline_blobs`**：加密离线文件元数据（`blob_id`、`file_size`、`uploaded_size`、`sha256`、`ref_count`、`disk_path`、`expire_at`）。
+- **`offline_blobs`**（含 `blob_acks`）：加密离线文件元数据（`blob_id`、`file_size`、`uploaded_size`、`sha256`、`ref_count`、`disk_path`、`expire_at`）。
 - **`webhooks`**：`webhook_id`、`name`、`secret`（Bearer/HMAC 鉴权）、`target_type`（`user` / `group` / `broadcast`）、`target_id`、`enabled`。
+- **`settings`**：运行时配置（`allow_registration`、`retention_days`）。
+- **Schema 版本**：数据库 `user_version = 2`；启动时若检测到 v1 旧结构（如 `users` 表还有 `display_name` 列），会**整库重建，不做数据迁移**。
+
+### 3.1 注册、绑定与重新登录（v2 全流程）
+
+1. **注册**：管理后台默认**关闭**新用户注册；管理员打开「允许注册」并生成邀请码后，新人在 `/register` 页面填邀请码 + 用户名 + 密码注册（`POST /api/v1/web/register`）。
+2. **首次绑定**：登录 `/user` 个人中心 → 「添加设备」填设备名生成一个绑定 Token（24 小时内有效、一次性）→ 在客户端设置页粘贴 Token 调用 `POST /api/v1/auth/bind`，服务端消费该 Token、创建设备并下发设备会话 Token（`ast_...`）。
+3. **重新登录 / 换机恢复**：绑定成功后 Token 原文保存在该设备名下（`devices.binding_token`），`/user` 设备列表每台设备可随时「复制 Token」。设备退出或重装后，粘贴**同一个 Token** 即恢复**原 `device_id`**，离线消息与文件记录连续；恢复不要求 Token 未过期或未使用，只要求 Token 原文与设备记录匹配（`POST /api/v1/auth/bind` 的恢复路径）。
+4. **失效**：`/user` 解绑设备（或管理后台删除设备）时，该 Token 随之失效；`binding_tokens` 里未使用的 Token 可在 `/user` 主动吊销（`DELETE /api/v1/user/binding-tokens/{token_id}`）。
 
 ---
 
@@ -139,7 +150,7 @@ Content-Type: application/json
 }
 ```
 - 也支持可选 HMAC-SHA256 签名校验（请求头 `X-Anysend-Signature: sha256=...`），或纯文本 `text/plain` Body 直接投递。
-- 管理员在客户端或 API 创建 Webhook 后，绑定投递目标：
+- 管理员在管理后台（`/admin`，会话登录）或 `POST /api/v1/admin/webhooks` 创建 Webhook，绑定投递目标：
   - `user`：投递给该用户的**全部设备**；
   - `group`：投递给指定群聊的**全部成员设备**；
   - `broadcast`：广播给全部活跃设备（适合系统运维通知）。
@@ -194,11 +205,12 @@ Content-Type: application/json
 
 ### 8.4 Hub 环境变量、注册与重建
 
-- 环境变量名以 `server/src/config.rs` 为准：`BIND_ADDR`、`DATA_DIR`、`ADMIN_TOKEN`、`ADMIN_USERNAME`、`ADMIN_DISPLAY_NAME`、`PUBLIC_URL`、`RELAY_URL`、`NTFY_ENABLED`、`NTFY_INTERNAL_URL`、`NTFY_PUBLIC_URL`、`NTFY_TOKEN`、`MAX_BLOB_SIZE_MB`、`MAX_TOTAL_BLOBS_GB`、`EXPIRE_DAYS`。
+- 环境变量名以 `server/src/config.rs` 为准：`BIND_ADDR`、`DATA_DIR`、`ADMIN_TOKEN`、`PUBLIC_URL`、`RELAY_URL`、`NTFY_ENABLED`、`NTFY_INTERNAL_URL`、`NTFY_PUBLIC_URL`、`NTFY_TOKEN`、`MAX_BLOB_SIZE_MB`、`MAX_TOTAL_BLOBS_GB`、`EXPIRE_DAYS`。v2 已移除 `ADMIN_USERNAME` / `ADMIN_DISPLAY_NAME`（管理员身份只由 `ADMIN_TOKEN` 决定）。
 - compose 里的 `${ANYSEND_*}` 只是从 `.env` 取值再注入：`.env` 写 `ANYSEND_ADMIN_TOKEN=...` 才覆盖 `ADMIN_TOKEN`；默认值 `change-me-admin-token-please-use-random` 仅供首次试用，**正式使用前必须改掉**。`.env` 里旧的 `HUB_PUBLIC_URL` / `RELAY_PUBLIC_URL` / `NTFY_PUBLIC_URL` 目前不被 compose 引用。
 - 环境变量只在创建容器时注入；改 `.env` 或 compose 之后必须 `docker compose up -d --force-recreate`（`restart` 不会重新读取）。
-- 首次启动（空库）自动创建管理员 `admin` 并生成一个 `ANY-XXXXXXXX` 初始邀请码（最多 10 次、30 天有效），日志会打印；之后不再重复生成。数据在 `./data/hub:/data`（`anysend.db` 与离线文件）。
-- 注册时「邀请码」栏既可填邀请码表里的码，也可填与 `ADMIN_TOKEN` **完全相等**的值，后者注册出的设备直接是 `admin` 角色。
+- **空库首次启动不再自动创建管理员或初始邀请码**。首次使用流程：用 `ADMIN_TOKEN` 登录 `/admin`（换 24 小时会话 Cookie）→ 需要新人注册时在「配置」打开「允许注册」→ 在「邀请码」签发邀请码。数据在 `./data/hub:/data`（`anysend.db` 与离线文件）。
+- **注册只认邀请码表中的码**（且受「允许注册」开关约束）；在注册页填 `ADMIN_TOKEN` 会直接返回「邀请码无效」。
+- **旧库整库重建**：启动时检测到 v1 旧 schema（`users` 含 `display_name` 列）会把所有表 DROP 后按 v2 结构重建（`user_version = 2`），**不做数据迁移**；从 v1 升级前务必备份 `data/hub/anysend.db`。
 
 ### 8.5 健康检查与 502 的由来
 
@@ -219,31 +231,58 @@ Content-Type: application/json
   - **群管理**：服务端新增 `PATCH/DELETE /api/v1/groups/{group_id}`、`POST/DELETE /api/v1/groups/{group_id}/members/{user_id}`、`POST /api/v1/groups/{group_id}/leave`（仅群主 `created_by` 可改名、增删成员、解散，群主不能退群）；客户端新增建群、改名、成员增删、退出与解散。
   - **系统集成**：Windows 托盘常驻（最小化到托盘、托盘右键菜单、关闭到托盘）、原生 Toast 通知、开机自启（写当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Anysend` 项）；Android 前台保活服务（`flutter_foreground_task`，类型 `remoteMessaging`）、本地通知（`flutter_local_notifications`，含通知权限）、分享菜单接收（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`，`*/*`，文本与文件）。`android/app/build.gradle.kts` 开启 core library desugaring 与 multidex。
   - **体验增强**：消息搜索、图片/视频缩略图（`fc_native_video_thumbnail`）、系统打开附件（`open_filex`）、桌面端拖拽发送（`desktop_drop`）。
+- **v2 改造（已完成，2026-12-28）**：
+  - **账号体系重做**：全新 schema（`users` / `devices` / `invite_codes` / `binding_tokens` 等，`user_version=2`，旧库整库重建）；注册只认数据库邀请码（`/register` 页 + `POST /api/v1/web/register`），默认关闭注册，`ADMIN_TOKEN` 注册后门彻底删除。
+  - **绑定 Token**：HS256 JWT（payload 内嵌服务地址），24 小时有效、一次性；绑定成功后挂到设备名下，同 Token 重登恢复原 `device_id`；`/user` 设备列表支持「复制 Token」，解绑即失效。
+  - **会话认证**：管理页与用户页改为自签 JWT 会话（HttpOnly Cookie，24h），管理 API 不再接受 Bearer `ADMIN_TOKEN`。
+  - **Webhook 管理收归管理后台**：创建/列出/删除移到 `/api/v1/admin/webhooks`（会话鉴权），客户端删除 Webhook 注册入口，投递接口不变。
+  - 详细逐条改动见文末「更新记录（v2 改造）」。
 ---
 
 ## 10. 管理后台（`/admin`）
 
-Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代后的 `https://hub.example.com/admin`），使用与 Hub 相同的 `ANYSEND_ADMIN_TOKEN` 登录（Bearer 鉴权，token 只保存在浏览器 localStorage，不落库）。
+Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代后的 `https://hub.example.com/admin`）。v2 起使用**会话登录**：未登录访问 `/admin` 会重定向到 `/admin/login`，在那里输入 `ADMIN_TOKEN`（`POST /admin/login`，值只在这一次比对），服务端签发 HttpOnly 会话 Cookie（HS256 JWT，签名密钥由 `ADMIN_TOKEN` 派生，24 小时有效，不落库）；之后管理页与全部管理 API 只认会话 Cookie，**不再接受 Bearer ADMIN_TOKEN**。登出用 `POST /admin/logout` 清除 Cookie。
 
-### 10.1 管理 API 一览
+### 10.1 管理 API 一览（全部需要管理员会话 Cookie）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/admin` | 管理页面（内嵌单页 HTML，无外部依赖） |
+| GET | `/admin` | 管理页面（内嵌单页 HTML，无外部依赖；未登录重定向 `/admin/login`） |
+| GET/POST | `/admin/login`、`POST /admin/logout` | 会话登录（唯一使用 `ADMIN_TOKEN` 的地方）/ 登出 |
 | GET | `/api/v1/admin/stats` | 用户/设备/群组/离线消息/文件数与磁盘占用/邀请码/Webhook 统计 |
-| GET | `/api/v1/admin/users` | 用户列表（含设备数、消息数） |
 | DELETE | `/api/v1/admin/users/{user_id}` | 删除用户（级联删除其设备、离线消息与文件） |
-| GET | `/api/v1/admin/devices` | 设备列表（含待投递消息数、禁用状态） |
-| PATCH | `/api/v1/admin/devices/{device_id}` | 禁用/启用设备（body: `{"disabled": true}`；禁用后该设备所有 API 与 WebSocket 均返回 401，需后台重新启用） |
-| DELETE | `/api/v1/admin/devices/{device_id}` | 删除设备（连带其离线消息与文件） |
+| DELETE/PATCH | `/api/v1/admin/devices/{device_id}` | 删除设备（连带其离线消息与文件）；禁用/启用设备（body: `{"disabled": true}`，禁用后该设备所有 API 与 WebSocket 均返回 401） |
 | GET | `/api/v1/admin/messages` | 离线消息列表，可按 `device_id` / `user_id` 过滤，`limit` 1~500 |
-| DELETE | `/api/v1/admin/messages` | 删除历史消息，同样支持 `device_id` / `user_id` 过滤（不带参数则清空全部） |
+| POST | `/api/v1/admin/messages/delete` | 删除历史消息（body 携带过滤条件，不带则清空全部） |
+| GET/POST | `/api/v1/admin/invites` | 邀请码列表 / 新建邀请码 |
 | DELETE | `/api/v1/admin/invites/{code}` | 删除邀请码 |
-| GET/PUT | `/api/v1/admin/settings` | 运行时配置：`allow_registration`（是否允许新用户注册）、`retention_days`（历史消息留存天数） |
+| GET/PUT | `/api/v1/admin/settings` | 运行时配置：`allow_registration`（是否允许新用户注册，**默认关闭**）、`retention_days`（历史消息留存天数） |
+| POST/GET | `/api/v1/admin/webhooks` | 创建 / 列出 Webhook |
+| DELETE | `/api/v1/admin/webhooks/{webhook_id}` | 删除 Webhook |
 
 ### 10.2 实现要点
 
-- 配置存储在 SQLite 新增的 `settings(key, value)` 表；`retention_days` 优先于环境变量 `EXPIRE_DAYS`，影响 `send_message` 的离线消息过期时间（后台清理循环随之生效）。
-- `devices` 表新增 `disabled` 列（默认 0，幂等迁移）；设备鉴权 SQL 统一加 `AND d.disabled = 0`，禁用即全局失效。
-- 关闭 `allow_registration` 只阻止「创建新用户」，已有用户添加新设备不受影响。
+- v2 schema（`user_version=2`）一次性建齐所有表；启动检测到 v1 旧库则**整库重建**，不再做逐列幂等迁移。
+- 管理员身份只由 `ADMIN_TOKEN` 决定（登录换会话），没有 `role` 字段；用户页（`/user`）会话与管理页会话相互独立（不同签名用途）。
+- 配置存储在 SQLite 的 `settings(key, value)` 表；`retention_days` 优先于环境变量 `EXPIRE_DAYS`，影响 `send_message` 的离线消息过期时间（后台清理循环随之生效）。
+- `devices` 表带 `disabled` 列（默认 0）；设备鉴权 SQL 统一加 `AND d.disabled = 0`，禁用即全局失效。
+- 关闭 `allow_registration` 只阻止「创建新用户」（且默认关闭）；已有用户添加新设备不受影响。
 - 删除用户/设备会同时清理对应的 `offline_blobs` 磁盘文件。
+
+---
+
+## 11. 更新记录（v2 改造）
+
+本轮改造把「邀请码/ADMIN_TOKEN 直接注册 + 一次性绑定」的 v1 账号体系重做为「邀请码注册 + 可恢复的绑定 Token + 会话认证」。逐条记录如下：
+
+| Commit | 改动 | 说明 |
+| --- | --- | --- |
+| `5be8585` | 服务端 v2 主体 | 全新 schema：`users` / `devices` / `invite_codes` / `binding_tokens` / `groups` / `group_members` / `offline_messages` / `offline_blobs` / `blob_acks` / `webhooks` / `settings`（`user_version=2`），检测到 v1 旧库（`users` 含 `display_name`）**整库重建**，无迁移脚本；管理页与用户页改为自签 JWT 会话（`ADMIN_TOKEN` 只换管理页会话，管理 API 不再收 Bearer）；注册后门删除，注册只认数据库邀请码且默认关闭；新增注册页 `/register`、个人中心 `/user` 与绑定 API；Webhook 管理移到 `/api/v1/admin/webhooks`。 |
+| `7c6b9b9` | 绑定 Token JWT 化 + 客户端改造 | 修首轮 5 个编译错误；绑定 Token 改为内嵌服务地址的 HS256 JWT（`server` / `user_id` / `device_name` / `jti` / `exp`），客户端粘贴后自行解析服务地址；客户端四文件改造：设置页只剩「绑定 Token」输入框，删除邀请码 / `ADMIN_TOKEN` / Webhook 注册入口。 |
+| `5ec1e5c` | compose 清理 | 移除废弃的 `ADMIN_USERNAME` / `ADMIN_DISPLAY_NAME` 环境变量。 |
+| `7cc97c4` | 管理设置接口 | 修管理设置接口的并发问题。 |
+| `5924bb4` | 绑定 Token 持久化 | 绑定成功后 Token 挂到设备名下（`devices.binding_token`）；同 Token 重登恢复原 `device_id`，消息连续；`/user` 每台设备支持「复制 Token」；解绑设备即失效。 |
+| `eb82185` | SQL 修复 | 修 `bind_device` 缺少 `binding_token` 参数的问题（CI 覆盖不到的 SQL 层）。 |
+| `73e08ae` | SQL 修复 | 修 `users` 建表缺少 `ntfy_topic` 列的问题（CI 覆盖不到的 SQL 层）。 |
+
+**部署与验证（2026-12-28）**：服务端 CI（check + clippy + test）与 Docker 多架构镜像全绿；VPS 已清库重建重新部署，22 项验证全部 PASS（管理页登录拦截、邀请码一次性、`ADMIN_TOKEN` 不能注册、改用户名/密码立即生效、同 Token 重绑恢复原设备、解绑后 Token 立即失效等）。
