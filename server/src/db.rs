@@ -72,11 +72,45 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
         )?;
     }
 
+    // v2.1：username 唯一性改为区分大小写——检测到旧 NOCASE 列时重建 users 表（保留现有数据）
+    let users_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    if let Some(sql) = users_sql {
+        if sql.contains("COLLATE NOCASE") {
+            tracing::info!("users.username 为 NOCASE，重建为大小写敏感唯一（保留现有数据）");
+            conn.execute_batch(
+                "
+                PRAGMA foreign_keys = OFF;
+                BEGIN;
+                CREATE TABLE users_v3 (
+                    user_id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    ntfy_topic TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO users_v3 (user_id, username, password_hash, ntfy_topic, created_at)
+                    SELECT user_id, username, password_hash, ntfy_topic, created_at FROM users;
+                DROP TABLE users;
+                ALTER TABLE users_v3 RENAME TO users;
+                COMMIT;
+                PRAGMA foreign_keys = ON;
+                ",
+            )?;
+        }
+    }
+
     conn.execute_batch(
+
         "
         CREATE TABLE IF NOT EXISTS users (
             user_id TEXT PRIMARY KEY,
-            username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            username TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL,
             ntfy_topic TEXT NOT NULL,
             created_at INTEGER NOT NULL
