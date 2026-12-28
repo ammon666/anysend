@@ -78,6 +78,7 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
             user_id TEXT PRIMARY KEY,
             username TEXT NOT NULL COLLATE NOCASE UNIQUE,
             password_hash TEXT NOT NULL,
+            ntfy_topic TEXT NOT NULL,
             created_at INTEGER NOT NULL
         );
 
@@ -277,9 +278,9 @@ pub fn create_user(conn: &Connection, username: &str, password_hash: &str) -> Sq
     let topic = format!("anysend-{}", &Uuid::new_v4().simple().to_string()[..16]);
     let now = Utc::now().timestamp();
     conn.execute(
-        "INSERT INTO users (user_id, username, password_hash, created_at)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![user_id, username, password_hash, now],
+        "INSERT INTO users (user_id, username, password_hash, ntfy_topic, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![user_id, username, password_hash, topic, now],
     )?;
     Ok(UserInfo {
         user_id,
