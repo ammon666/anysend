@@ -39,6 +39,19 @@ pub struct AppState {
     pub http: reqwest::Client,
 }
 
+/// 日志时间戳固定为北京时间 UTC+8（不依赖容器 TZ/tzdata）
+struct CnTimer;
+
+impl tracing_subscriber::fmt::time::FormatTime for CnTimer {
+    fn format_time(
+        &self,
+        w: &mut tracing_subscriber::fmt::format::Writer<'_>,
+    ) -> std::fmt::Result {
+        let t = Utc::now() + chrono::Duration::hours(8);
+        write!(w, "{}", t.format("%Y-%m-%d %H:%M:%S+08:00"))
+    }
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -46,6 +59,7 @@ async fn main() {
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info,anysend_hub=debug".into()),
         )
+        .with_timer(CnTimer)
         .init();
 
     let cfg = AppConfig::from_env();

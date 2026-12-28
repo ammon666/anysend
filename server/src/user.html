@@ -98,6 +98,7 @@
   </div>
 </div>
 <script>
+function fmtTs(ts) { return ts ? new Date(ts * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '-'; }
 const $ = (id) => document.getElementById(id);
 function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
 function copyText(text) {
@@ -142,7 +143,7 @@ function enterMain(data) {
   $('main').style.display = '';
   const u = data.user;
   $('hello').textContent = '你好，' + u.username;
-  $('user-meta').textContent = '用户 ID ' + u.user_id + ' · 注册于 ' + new Date(u.created_at * 1000).toLocaleString();
+  $('user-meta').textContent = '用户 ID ' + u.user_id + ' · 注册于 ' + fmtTs(u.created_at);
   $('new-username').value = u.username;
   renderDevices(data.devices || []);
   loadTokens();
@@ -153,7 +154,7 @@ function renderDevices(devices) {
   $('dev-list').innerHTML = devices.map(d => `
     <div class="device" data-id="${esc(d.device_id)}">
       <div class="name"><span class="dot ${d.online ? 'on' : 'off'}"></span>${esc(d.device_name)}</div>
-      <div class="meta">${esc(d.platform || '未知平台')} · ${d.online ? '在线' : '离线'} · 最后活跃 ${new Date(d.last_seen_at * 1000).toLocaleString()}</div>
+      <div class="meta">${esc(d.platform || '未知平台')} · ${d.online ? '在线' : '离线'} · 最后活跃 ${fmtTs(d.last_seen_at)}</div>
       <div class="ops">
         <button class="ghost" onclick="copyDevToken(this, '${esc(d.device_id)}')">复制Token</button>
         <button class="ghost" onclick="renameDev('${esc(d.device_id)}')">改名</button>
@@ -190,8 +191,8 @@ async function loadTokens() {
     if (!rows.length) { $('tok-list').innerHTML = '<p class="sub">（无）</p>'; return; }
     $('tok-list').innerHTML = rows.map(t => `
       <details class="tokrow">
-        <summary>${esc(t.device_name)} · 过期 ${new Date(t.expire_at * 1000).toLocaleString()}</summary>
-        <div class="meta">设备名 ${esc(t.device_name)} · 生成 ${new Date(t.created_at * 1000).toLocaleString()} · 过期 ${new Date(t.expire_at * 1000).toLocaleString()} · Token ID ${esc(t.token_id)}</div>
+        <summary>${esc(t.device_name)} · 过期 ${fmtTs(t.expire_at)}</summary>
+        <div class="meta">设备名 ${esc(t.device_name)} · 生成 ${fmtTs(t.created_at)} · 过期 ${fmtTs(t.expire_at)} · Token ID ${esc(t.token_id)}</div>
         <div class="ops" style="margin-top:8px">
           <button class="danger" style="margin-top:0;padding:6px 12px" onclick="revokeTok('${esc(t.token_id)}')">作废</button>
         </div>

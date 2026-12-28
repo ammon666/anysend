@@ -112,7 +112,7 @@ async function api(path, opts = {}) {
   if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
   return data;
 }
-function fmt(ts) { return ts ? new Date(ts * 1000).toLocaleString() : '-'; }
+function fmt(ts) { return ts ? new Date(ts * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '-'; }
 function copyText(text) {
   if (navigator.clipboard && window.isSecureContext) {
     navigator.clipboard.writeText(text).catch(() => {});
