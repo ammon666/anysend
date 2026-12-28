@@ -443,6 +443,7 @@ pub fn bind_device(
     public_key: &str,
     iroh_endpoint_id: Option<&str>,
     token_hash: &str,
+    binding_token: &str,
 ) -> SqlResult<DeviceInfo> {
     let device_id = format!("d_{}", &Uuid::new_v4().simple().to_string()[..12]);
     let now = Utc::now().timestamp();
