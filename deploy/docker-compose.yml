@@ -22,8 +22,6 @@ services:
       - BIND_ADDR=0.0.0.0:8080
       - DATA_DIR=/data
       - ADMIN_TOKEN=${ANYSEND_ADMIN_TOKEN:-change-me-admin-token-please-use-random}
-      - ADMIN_USERNAME=${ANYSEND_ADMIN_USERNAME:-admin}
-      - ADMIN_DISPLAY_NAME=${ANYSEND_ADMIN_DISPLAY_NAME:-Admin}
       # 验证阶段固定用公网 IP，避免旧 .env 里的 https://hub.example.com 把地址覆盖掉
       - PUBLIC_URL=http://149.118.43.128:18080
       - RELAY_URL=http://149.118.43.128:3340
