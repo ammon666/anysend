@@ -35,6 +35,7 @@
   @media (prefers-color-scheme: dark) { .token-box { background: #1a2030; } }
   .tokrow { border: 1px solid #dfe3ec; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; font-size: 13px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   @media (prefers-color-scheme: dark) { .tokrow { border-color: #33384a; } }
+  .tokrow .meta { color: #778; font-size: 12px; margin-top: 4px; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; }
   .row > * { flex: 1; min-width: 140px; }
 </style>
@@ -69,6 +70,7 @@
       <div class="err" id="bind-err"></div>
       <div id="bind-result"></div>
       <h2 style="margin-top:20px">未使用的绑定 Token</h2>
+      <p class="sub" style="margin-bottom:8px">点击条目查看详情，不用了可以随时作废。</p>
       <div id="tok-list"><p class="sub">（无）</p></div>
     </div>
 
@@ -98,6 +100,29 @@
 <script>
 const $ = (id) => document.getElementById(id);
 function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).catch(() => {});
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (_) {}
+  document.body.removeChild(ta);
+  return ok;
+}
+function flashBtn(btn, text) {
+  if (!btn) return;
+  const old = btn.textContent;
+  btn.textContent = text;
+  btn.disabled = true;
+  setTimeout(() => { btn.textContent = old; btn.disabled = false; }, 1500);
+}
 async function api(path, opts = {}) {
   const resp = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts));
   const data = await resp.json().catch(() => ({}));
@@ -130,7 +155,7 @@ function renderDevices(devices) {
       <div class="name"><span class="dot ${d.online ? 'on' : 'off'}"></span>${esc(d.device_name)}</div>
       <div class="meta">${esc(d.platform || '未知平台')} · ${d.online ? '在线' : '离线'} · 最后活跃 ${new Date(d.last_seen_at * 1000).toLocaleString()}</div>
       <div class="ops">
-        <button class="ghost" onclick="copyDevToken('${esc(d.device_id)}')">复制Token</button>
+        <button class="ghost" onclick="copyDevToken(this, '${esc(d.device_id)}')">复制Token</button>
         <button class="ghost" onclick="renameDev('${esc(d.device_id)}')">改名</button>
         <button class="danger" onclick="unbindDev('${esc(d.device_id)}')">解绑</button>
       </div>
@@ -149,12 +174,11 @@ window.unbindDev = async (id) => {
   catch (e) { alert(e.message); }
 };
 
-window.copyDevToken = async (id) => {
+window.copyDevToken = async (btn, id) => {
   try {
     const d = await api('/api/v1/user/devices/' + id + '/binding-token');
     if (!d.binding_token) { alert('该设备没有可复制的绑定 Token'); return; }
-    (navigator.clipboard ? navigator.clipboard.writeText(d.binding_token) : Promise.reject()).catch(() => {});
-    alert('已复制绑定 Token，粘贴到退出/重装后的设备即可恢复登录，device_id 不变。');
+    if (copyText(d.binding_token)) flashBtn(btn, '已复制 ✓'); else alert('复制失败，请手动长按复制');
   } catch (e) { alert(e.message); }
 };
 
@@ -165,10 +189,13 @@ async function loadTokens() {
     const rows = await api('/api/v1/user/binding-tokens');
     if (!rows.length) { $('tok-list').innerHTML = '<p class="sub">（无）</p>'; return; }
     $('tok-list').innerHTML = rows.map(t => `
-      <div class="tokrow">
-        <span>${esc(t.device_name)} · 过期 ${new Date(t.expire_at * 1000).toLocaleString()}</span>
-        <button class="danger" style="margin-top:0;padding:6px 12px" onclick="revokeTok('${esc(t.token_id)}')">作废</button>
-      </div>`).join('');
+      <details class="tokrow">
+        <summary>${esc(t.device_name)} · 过期 ${new Date(t.expire_at * 1000).toLocaleString()}</summary>
+        <div class="meta">设备名 ${esc(t.device_name)} · 生成 ${new Date(t.created_at * 1000).toLocaleString()} · 过期 ${new Date(t.expire_at * 1000).toLocaleString()} · Token ID ${esc(t.token_id)}</div>
+        <div class="ops" style="margin-top:8px">
+          <button class="danger" style="margin-top:0;padding:6px 12px" onclick="revokeTok('${esc(t.token_id)}')">作废</button>
+        </div>
+      </details>`).join('');
   } catch (e) { $('tok-list').innerHTML = '<p class="sub">加载失败</p>'; }
 }
 window.revokeTok = async (id) => {
@@ -201,13 +228,13 @@ $('gen-btn').addEventListener('click', async () => {
     $('bind-device-name').value = '';
     $('bind-result').innerHTML = '<div class="token-box" id="tok-code">' + esc(data.token) + '</div>' +
       '<p class="sub">完整 Token 只显示这一次，请立即复制到目标设备。</p>' +
-      '<button class="ghost" onclick="copyTok()">复制 Token</button>';
+      '<button class="ghost" onclick="copyTok(this)">复制 Token</button>';
     loadTokens();
   } catch (ex) { err.textContent = ex.message; }
 });
-window.copyTok = () => {
+window.copyTok = (btn) => {
   const text = $('tok-code').textContent;
-  (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).catch(() => {});
+  if (copyText(text)) flashBtn(btn, '已复制 ✓'); else alert('复制失败，请手动长按复制');
 };
 
 $('rename-btn').addEventListener('click', async () => {

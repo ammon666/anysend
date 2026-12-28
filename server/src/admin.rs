@@ -41,6 +41,8 @@ pub fn router() -> Router<AppState> {
         .route("/admin/logout", post(admin_logout))
         .route("/admin", get(admin_page))
         .route("/api/v1/admin/stats", get(admin_stats))
+        .route("/api/v1/admin/users", get(admin_list_users))
+        .route("/api/v1/admin/devices", get(admin_list_devices))
         .route(
             "/api/v1/admin/users/{user_id}",
             delete(admin_delete_user),
