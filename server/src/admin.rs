@@ -477,6 +477,7 @@ async fn admin_put_settings(
         db::set_setting(&conn, SETTING_RETENTION_DAYS, &days.to_string())
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
+    drop(conn);
     admin_get_settings(headers, State(state)).await
 }
 
