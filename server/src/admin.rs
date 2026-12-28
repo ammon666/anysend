@@ -477,8 +477,20 @@ async fn admin_put_settings(
         db::set_setting(&conn, SETTING_RETENTION_DAYS, &days.to_string())
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
-    drop(conn);
-    admin_get_settings(headers, State(state)).await
+    let allow = db::get_setting(&conn, SETTING_ALLOW_REGISTRATION)
+        .ok()
+        .flatten()
+        .map(|v| v == "true")
+        .unwrap_or(false);
+    let retention = db::get_setting(&conn, SETTING_RETENTION_DAYS)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(7);
+    Ok(Json(AdminSettings {
+        allow_registration: allow,
+        retention_days: retention,
+    }))
 }
 
 /// 离线消息/文件过期秒数（管理设置 retention_days，默认 7 天）
