@@ -62,6 +62,25 @@ async fn main() {
     };
 
     // 后台定时清理过期离线消息与文件（每 10 分钟执行一次）
+    // Presence 清理：每 30s 扫描一次，超过 90s 无心跳的 WS 连接视为死链，
+    // 主动断开并广播离线，避免 Android 切后台/Doze 后设备在线状态长时间失真。
+    let presence_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        loop {
+            interval.tick().await;
+            let stale = presence_state
+                .presence
+                .stale_device_ids(Duration::from_secs(90))
+                .await;
+            for device_id in stale {
+                if presence_state.presence.drop_connection(&device_id).await {
+                    tracing::info!("presence 清理: 断开无心跳死链 device={}", device_id);
+                }
+            }
+        }
+    });
+
     let cleanup_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(600));
