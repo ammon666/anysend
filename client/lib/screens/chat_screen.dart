@@ -648,7 +648,16 @@ class _ChatScreenState extends State<ChatScreen> {
                         itemCount: list.length,
                         itemBuilder: (ctx, i) {
                           final m = list[i];
-                          return _buildBubble(context, m);
+                          // 方案 A（微信式）：间隔超过 5 分钟才插入时间条
+                          final showTime = i == 0 ||
+                              m.createdAt - list[i - 1].createdAt > 300;
+                          return Column(
+                            children: [
+                              if (showTime)
+                                _buildTimeBar(context, m.createdAt),
+                              _buildBubble(context, m),
+                            ],
+                          );
                         },
                       ),
               ),
@@ -711,6 +720,80 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  /// epoch 秒 → 北京时间（固定 UTC+8，不依赖设备时区）
+  DateTime _beijing(int epochSec) {
+    final t = DateTime.fromMillisecondsSinceEpoch(
+      epochSec * 1000,
+      isUtc: true,
+    );
+    return t.add(const Duration(hours: 8));
+  }
+
+  /// 时间条文案：今天 HH:mm / 昨天 HH:mm / 星期X HH:mm / yyyy/M/d HH:mm
+  String _formatChatTime(DateTime bj) {
+    final nowBj = _beijing(
+      DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000,
+    );
+    final dayDiff = DateTime(nowBj.year, nowBj.month, nowBj.day)
+        .difference(DateTime(bj.year, bj.month, bj.day))
+        .inDays;
+    const week = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
+    final hm =
+        '${bj.hour.toString().padLeft(2, '0')}:${bj.minute.toString().padLeft(2, '0')}';
+    if (dayDiff == 0) return hm;
+    if (dayDiff == 1) return '昨天 $hm';
+    if (dayDiff >= 2 && dayDiff < 7) return '${week[bj.weekday - 1]} $hm';
+    return '${bj.year}/${bj.month}/${bj.day} $hm';
+  }
+
+  Widget _buildTimeBar(BuildContext context, int epochSec) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            _formatChatTime(_beijing(epochSec)),
+            style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 长按消息：查看精确到秒的发送时间（北京时间）
+  void _showMessageDetails(BuildContext context, ChatMessage m) {
+    final bj = _beijing(m.createdAt);
+    String two(int v) => v.toString().padLeft(2, '0');
+    final precise =
+        '${bj.year}-${two(bj.month)}-${two(bj.day)} '
+        '${two(bj.hour)}:${two(bj.minute)}:${two(bj.second)}（北京时间）';
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('消息详情', style: Theme.of(ctx).textTheme.titleMedium),
+              const SizedBox(height: 12),
+              SelectableText('发送时间：$precise'),
+              const SizedBox(height: 4),
+              Text('传输方式：${m.mode.label} · 状态：${m.status}'),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildBubble(BuildContext context, ChatMessage m) {
     final cs = Theme.of(context).colorScheme;
     final align = m.isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start;
@@ -727,7 +810,9 @@ class _ChatScreenState extends State<ChatScreen> {
       TransportMode.webhook => Colors.deepPurple,
     };
 
-    return Padding(
+    return GestureDetector(
+      onLongPress: () => _showMessageDetails(context, m),
+      child: Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Column(
         crossAxisAlignment: align,
@@ -773,6 +858,7 @@ class _ChatScreenState extends State<ChatScreen> {
             ],
           ),
         ],
+      ),
       ),
     );
   }
