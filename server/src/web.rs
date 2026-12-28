@@ -163,8 +163,19 @@ async fn user_login(
     let (user, stored_hash) = pair
         .filter(|(_, hash)| db::verify_password(&req.password, hash))
         .ok_or_else(|| api_err(StatusCode::FORBIDDEN, "用户名或密码错误"))?;
+    let (disabled, must_change) = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::get_user_flags(&conn, &user.user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
+    if disabled {
+        return Err(api_err(StatusCode::FORBIDDEN, "账号已被管理员停用"));
+    }
     let cookie = issue_user_session(&state.config, &user.user_id)?;
-    let mut resp = (StatusCode::OK, Json(json!({ "ok": true, "user": user }))).into_response();
+    let mut resp = (StatusCode::OK, Json(json!({ "ok": true, "user": user, "must_change_password": must_change }))).into_response();
     if let Ok(v) = header::HeaderValue::from_str(&cookie_header(
         USER_SESSION_COOKIE,
         &cookie,
@@ -204,7 +215,18 @@ async fn user_me(
             d
         })
         .collect();
-    Ok(Json(json!({ "user": user, "devices": devices })))
+    let must_change = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::get_user_flags(&conn, &user.user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .1
+    };
+    Ok(Json(
+        json!({ "user": user, "devices": devices, "must_change_password": must_change }),
+    ))
 }
 
 // ------------------------------ 绑定 Token ------------------------------
@@ -216,7 +238,7 @@ async fn my_device_binding_token(
     State(state): State<AppState>,
     Path(device_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let user = require_user_session(&headers, &state)?;
+    let user = require_password_changed(&headers, &state)?;
     let token = {
         let conn = state
             .db
@@ -370,7 +392,7 @@ async fn create_binding_token(
     State(state): State<AppState>,
     Json(req): Json<CreateBindingTokenRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let user = require_user_session(&headers, &state)?;
+    let user = require_password_changed(&headers, &state)?;
     let device_name = req.device_name.trim().to_string();
     if device_name.is_empty() || device_name.len() > 64 {
         return Err(api_err(StatusCode::BAD_REQUEST, "设备名需在 1~64 字之间"));
@@ -464,12 +486,35 @@ async fn revoke_binding_token(
 
 // ------------------------------ 个人中心：资料 / 设备 ------------------------------
 
+/// 需改密状态下（管理员重置密码后）拦截除改密外的个人功能
+fn require_password_changed_guard_flag(user: &UserInfo, state: &AppState) -> Result<(), ApiError> {
+    let must_change = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::get_user_flags(&conn, &user.user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .1
+    };
+    if must_change {
+        return Err(api_err(StatusCode::FORBIDDEN, "请先修改密码后再使用此功能"));
+    }
+    Ok(())
+}
+
+fn require_password_changed(headers: &HeaderMap, state: &AppState) -> Result<UserInfo, ApiError> {
+    let user = require_user_session(headers, state)?;
+    require_password_changed_guard_flag(&user, state)?;
+    Ok(user)
+}
+
 async fn change_username(
     headers: HeaderMap,
     State(state): State<AppState>,
     Json(req): Json<ChangeUsernameRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let user = require_user_session(&headers, &state)?;
+    let user = require_password_changed(&headers, &state)?;
     let username = validate_username(&req.username)?;
     {
         let conn = state
@@ -515,6 +560,8 @@ async fn change_password(
         }
         db::update_password(&conn, &user.user_id, &db::hash_password(&req.new_password))
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        db::admin_set_must_change_password(&conn, &user.user_id, false)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
     Ok(Json(json!({ "ok": true })))
 }
@@ -525,6 +572,18 @@ fn owned_device(
     device_id: &str,
 ) -> Result<UserInfo, ApiError> {
     let user = require_user_session(headers, state)?;
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        if db::get_user_flags(&conn, &user.user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .1
+        {
+            return Err(api_err(StatusCode::FORBIDDEN, "请先修改密码后再使用此功能"));
+        }
+    }
     let exists: Option<i64> = {
         let conn = state
             .db

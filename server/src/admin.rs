@@ -40,8 +40,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/admin/logout", post(admin_logout))
         .route("/admin", get(admin_page))
+        .route("/favicon.ico", get(favicon_ico))
         .route("/api/v1/admin/stats", get(admin_stats))
         .route("/api/v1/admin/users", get(admin_list_users))
+        .route("/api/v1/admin/users/batch", post(admin_batch_users))
         .route("/api/v1/admin/devices", get(admin_list_devices))
         .route(
             "/api/v1/admin/users/{user_id}",
@@ -152,7 +154,7 @@ async fn admin_list_users(
         .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
     let mut stmt = conn
         .prepare(
-            "SELECT u.user_id, u.username, u.created_at,
+            "SELECT u.user_id, u.username, u.created_at, u.disabled, u.must_change_password,
                     (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.user_id) AS device_count,
                     (SELECT COUNT(*) FROM offline_messages m WHERE m.to_device_id IN
                         (SELECT device_id FROM devices WHERE user_id = u.user_id)) AS message_count
@@ -166,8 +168,10 @@ async fn admin_list_users(
                 user_id: r.get(0)?,
                 username: r.get(1)?,
                 created_at: r.get(2)?,
-                device_count: r.get(3)?,
-                message_count: r.get(4)?,
+                disabled: r.get(3)?,
+                must_change_password: r.get(4)?,
+                device_count: r.get(5)?,
+                message_count: r.get(6)?,
             })
         })
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -212,6 +216,75 @@ async fn admin_delete_user(
         "deleted_users": deleted_users,
         "deleted_devices": deleted_devices
     })))
+}
+
+async fn admin_batch_users(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(req): Json<AdminUserBatchRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin_session(&headers, &state.config)?;
+    if req.user_ids.is_empty() {
+        return Err(api_err(StatusCode::BAD_REQUEST, "未选择用户"));
+    }
+    let action = req.action.as_str();
+    if !matches!(action, "reset_password" | "disable" | "enable" | "delete") {
+        return Err(api_err(StatusCode::BAD_REQUEST, "未知操作"));
+    }
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    let mut affected = 0usize;
+    for id in &req.user_ids {
+        let n = match action {
+            "reset_password" => {
+                db::update_password(&conn, id, &db::hash_password("123456"))
+                    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                db::admin_set_must_change_password(&conn, id, true)
+                    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            }
+            "disable" => db::admin_set_user_disabled(&conn, id, true)
+                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+            "enable" => db::admin_set_user_disabled(&conn, id, false)
+                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+            _ => {
+                let devices: Vec<String> = {
+                    let mut stmt = conn
+                        .prepare("SELECT device_id FROM devices WHERE user_id = ?1")
+                        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                    let mapped = stmt
+                        .query_map([id], |r| r.get(0))
+                        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                    mapped.filter_map(|r| r.ok()).collect()
+                };
+                let mut n = 0usize;
+                for d in devices {
+                    n += conn
+                        .execute("DELETE FROM devices WHERE device_id = ?1", [&d])
+                        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                }
+                conn.execute("DELETE FROM users WHERE user_id = ?1", [id])
+                    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            }
+        };
+        affected += n as usize;
+    }
+    tracing::info!("管理后台批量操作: action={} 用户数={} affected={}", action, req.user_ids.len(), affected);
+    Ok(Json(json!({ "ok": true, "affected": affected })))
+}
+
+async fn favicon_ico() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "image/x-icon")],
+        include_bytes!("favicon.ico").as_slice(),
+    )
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct AdminUserBatchRequest {
+    pub action: String,
+    pub user_ids: Vec<String>,
 }
 
 async fn admin_list_devices(

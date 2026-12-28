@@ -105,6 +105,29 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
         }
     }
 
+    // v4：管理员批量操作所需列（旧库自动补列，保留数据）
+    {
+        let has_col = |name: &str| -> bool {
+            conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = ?1",
+                params![name],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .unwrap_or(false)
+        };
+        if !has_col("disabled") {
+            conn.execute_batch("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;")?;
+            tracing::info!("users.disabled 列已补充");
+        }
+        if !has_col("must_change_password") {
+            conn.execute_batch(
+                "ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;",
+            )?;
+            tracing::info!("users.must_change_password 列已补充");
+        }
+    }
+
     conn.execute_batch(
 
         "
@@ -113,7 +136,9 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
             username TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL,
             ntfy_topic TEXT NOT NULL,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            disabled INTEGER NOT NULL DEFAULT 0,
+            must_change_password INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS devices (
@@ -337,6 +362,33 @@ pub fn update_password(conn: &Connection, user_id: &str, password_hash: &str) ->
     conn.execute(
         "UPDATE users SET password_hash = ?1 WHERE user_id = ?2",
         params![password_hash, user_id],
+    )
+}
+
+pub fn admin_set_user_disabled(conn: &Connection, user_id: &str, disabled: bool) -> SqlResult<usize> {
+    conn.execute(
+        "UPDATE users SET disabled = ?1 WHERE user_id = ?2",
+        params![disabled as i64, user_id],
+    )
+}
+
+pub fn admin_set_must_change_password(
+    conn: &Connection,
+    user_id: &str,
+    flag: bool,
+) -> SqlResult<usize> {
+    conn.execute(
+        "UPDATE users SET must_change_password = ?1 WHERE user_id = ?2",
+        params![flag as i64, user_id],
+    )
+}
+
+/// (disabled, must_change_password)
+pub fn get_user_flags(conn: &Connection, user_id: &str) -> SqlResult<(bool, bool)> {
+    conn.query_row(
+        "SELECT COALESCE(disabled, 0), COALESCE(must_change_password, 0) FROM users WHERE user_id = ?1",
+        params![user_id],
+        |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, i64>(1)? != 0)),
     )
 }
 

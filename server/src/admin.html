@@ -3,43 +3,37 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>anysend 管理后台</title>
+<link rel="icon" href="/favicon.ico">
+<title>Anysend 管理后台</title>
 <style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f2f4f8; min-height: 100vh; padding: 16px; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #f2f4f8; min-height: 100vh; padding: 14px; }
   @media (prefers-color-scheme: dark) { body { background: #12141a; } }
-  .wrap { max-width: 760px; margin: 0 auto; }
-  .card { background: #fff; border-radius: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.08); padding: 22px 20px; margin-bottom: 16px; }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  .card { background: #fff; border-radius: 14px; box-shadow: 0 6px 24px rgba(0,0,0,.08); padding: 18px; margin-bottom: 14px; }
   @media (prefers-color-scheme: dark) { .card { background: #1c1f27; box-shadow: 0 6px 24px rgba(0,0,0,.4); } }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  h2 { font-size: 16px; margin: 0 0 12px; }
-  p.sub { color: #667; font-size: 13px; margin: 0 0 16px; }
-  input { padding: 10px 12px; border: 1px solid #ccd2dd; border-radius: 10px; font-size: 14px; outline: none; width: 100%; }
+  .head-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  h1 { font-size: 19px; margin: 0 0 2px; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  p.sub { color: #667; font-size: 12.5px; margin: 0; }
+  .card > p.sub { margin-bottom: 12px; }
+  input[type=text], input[type=password], input[type=number], input:not([type]) { padding: 9px 11px; border: 1px solid #ccd2dd; border-radius: 10px; font-size: 14px; outline: none; width: 100%; }
+  input[type=checkbox] { width: 16px; height: 16px; flex: none; accent-color: #4f7cff; }
   input:focus { border-color: #4f7cff; }
-  button { padding: 9px 14px; border: 0; border-radius: 10px; background: #4f7cff; color: #fff; font-size: 14px; cursor: pointer; }
+  button { padding: 8px 13px; border: 0; border-radius: 9px; background: #4f7cff; color: #fff; font-size: 13.5px; cursor: pointer; white-space: nowrap; }
   button.ghost { background: transparent; color: #4f7cff; border: 1px solid #4f7cff; }
   button.danger { background: #e5484d; }
-  button.small { padding: 6px 10px; font-size: 12px; }
-  button:disabled { opacity: .6; }
-  .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 10px; }
-  .stat { border: 1px solid #dfe3ec; border-radius: 10px; padding: 12px; text-align: center; }
-  @media (prefers-color-scheme: dark) { .stat { border-color: #33384a; } }
+  button.small { padding: 5px 9px; font-size: 12px; }
+  button:disabled { opacity: .55; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
+  .stat { border: 1px solid #dfe3ec; border-radius: 10px; padding: 12px 8px; text-align: center; cursor: pointer; transition: .15s; background: transparent; }
+  .stat:hover { border-color: #4f7cff; background: rgba(79,124,255,.07); transform: translateY(-1px); }
+  @media (prefers-color-scheme: dark) { .stat { border-color: #33384a; } .stat:hover { background: rgba(79,124,255,.15); } }
   .stat .num { font-size: 20px; font-weight: 700; }
   .stat .lbl { font-size: 12px; color: #778; margin-top: 2px; }
-  .item { border: 1px solid #dfe3ec; border-radius: 10px; padding: 12px; margin-bottom: 10px; font-size: 14px; }
-  @media (prefers-color-scheme: dark) { .item { border-color: #33384a; } }
-  .item .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .item .meta { color: #778; font-size: 12px; margin-top: 4px; }
-  details.item summary { cursor: pointer; font-size: 14px; list-style: none; }
-  details.item summary::-webkit-details-marker { display: none; }
-  details.item summary::before { content: '▸ '; color: #99a; }
-  details.item[open] summary::before { content: '▾ '; }
-  details.item summary code { font-size: 13px; }
-  .dev { border-left: 3px solid #4f7cff; margin: 8px 0 0 12px; padding: 8px 10px; font-size: 13px; background: #f6f8ff; border-radius: 0 8px 8px 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-  @media (prefers-color-scheme: dark) { .dev { background: #1a2030; } }
-  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-  .row > input { flex: 1; min-width: 120px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row > input { flex: 1; min-width: 130px; }
   .err { color: #d64545; font-size: 13px; min-height: 16px; margin-top: 6px; }
   .switch { position: relative; width: 44px; height: 24px; background: #ccd; border-radius: 12px; cursor: pointer; transition: background .2s; flex: none; }
   .switch.on { background: #2e9e5b; }
@@ -50,61 +44,128 @@
   .setting-row:last-child { border-bottom: 0; }
   .token-box { background: #f6f8ff; border: 1px dashed #4f7cff; border-radius: 10px; padding: 12px; word-break: break-all; font-family: ui-monospace, monospace; font-size: 13px; margin-top: 10px; }
   @media (prefers-color-scheme: dark) { .token-box { background: #1a2030; } }
-  code { font-family: ui-monospace, monospace; font-size: 12px; background: rgba(127,127,127,.15); padding: 2px 6px; border-radius: 6px; word-break: break-all; }
+  code { font-family: ui-monospace, monospace; font-size: 11.5px; background: rgba(127,127,127,.15); padding: 2px 6px; border-radius: 6px; word-break: break-all; }
+  .urow { display: flex; gap: 10px; align-items: flex-start; border: 1px solid #dfe3ec; border-radius: 10px; padding: 11px 12px; margin-bottom: 8px; font-size: 14px; }
+  @media (prefers-color-scheme: dark) { .urow { border-color: #33384a; } }
+  .urow .main { flex: 1; min-width: 0; }
+  .urow .ops { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .urow .meta { color: #778; font-size: 12px; margin-top: 4px; }
+  .badge { font-size: 11px; padding: 1px 7px; border-radius: 20px; margin-left: 4px; vertical-align: 1px; }
+  .badge.warn { background: rgba(229,72,77,.13); color: #e5484d; }
+  .badge.info { background: rgba(79,124,255,.13); color: #4f7cff; }
+  .backrow { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+  details.item { border: 1px solid #dfe3ec; border-radius: 10px; padding: 11px 12px; margin-bottom: 8px; font-size: 14px; }
+  @media (prefers-color-scheme: dark) { details.item { border-color: #33384a; } }
+  details.item summary { cursor: pointer; list-style: none; }
+  details.item summary::-webkit-details-marker { display: none; }
+  details.item summary::before { content: '▸ '; color: #99a; }
+  details.item[open] summary::before { content: '▾ '; }
+  .item .meta { color: #778; font-size: 12px; margin-top: 4px; }
+  .chk { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #556; cursor: pointer; }
+  .toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(20px); background: #1f232c; color: #fff; padding: 10px 18px; border-radius: 10px; font-size: 13.5px; opacity: 0; pointer-events: none; transition: .2s; max-width: 88vw; z-index: 50; }
+  .toast.show { opacity: .95; transform: translateX(-50%) translateY(0); }
+  @media (max-width: 620px) { .urow { flex-wrap: wrap; } .urow .ops { width: 100%; justify-content: flex-start; } }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="card">
-    <div class="row" style="justify-content:space-between">
-      <h1>anysend 管理后台</h1>
-      <button class="ghost" id="logout-btn">退出</button>
+    <div class="head-row">
+      <div>
+        <h1>Anysend 管理后台</h1>
+        <p class="sub" id="crumb">按左侧统计格子进入各管理模块</p>
+      </div>
+      <button class="ghost" id="logout-btn">退出登录</button>
     </div>
-    <div class="stats" id="stats"></div>
   </div>
 
-  <div class="card">
-    <h2>设置</h2>
-    <div class="setting-row">
-      <span>开放新用户注册（关闭后即使持有有效邀请码也无法注册）</span>
-      <div class="switch" id="sw-reg" onclick="toggleReg()"></div>
+  <!-- 总览 -->
+  <div id="view-overview">
+    <div class="card">
+      <h2>统计</h2>
+      <div class="stats" id="stats"></div>
+      <p class="sub" style="margin:12px 0 0">点击任意格子进入对应管理模块。</p>
     </div>
-    <div class="setting-row">
-      <span>离线数据保留天数</span>
-      <div class="row" style="max-width:180px">
-        <input id="retention" type="number" min="1" max="365">
-        <button class="small" onclick="saveRetention()">保存</button>
+    <div class="card">
+      <h2>设置</h2>
+      <div class="setting-row">
+        <span>开放新用户注册（关闭后即使持有有效邀请码也无法注册）</span>
+        <div class="switch" id="sw-reg" onclick="toggleReg()"></div>
+      </div>
+      <div class="setting-row">
+        <span>离线数据保留天数</span>
+        <div class="row" style="max-width:190px">
+          <input id="retention" type="number" min="1" max="365">
+          <button class="small" onclick="saveRetention()">保存</button>
+        </div>
       </div>
     </div>
   </div>
 
-  <div class="card">
-    <h2>邀请码</h2>
-    <div class="row">
-      <input id="invite-hours" type="number" min="1" max="720" placeholder="有效小时数（默认 24）">
-      <input id="invite-note" placeholder="备注（可选）">
-      <button onclick="genInvite()">生成</button>
+  <!-- 用户 -->
+  <div id="view-users" style="display:none">
+    <div class="card">
+      <div class="backrow"><button class="ghost small" onclick="go('overview')">← 返回总览</button><h2 style="margin:0">用户管理</h2></div>
+      <div class="row" style="margin-bottom:10px">
+        <label class="chk"><input type="checkbox" id="sel-all" onchange="toggleAll(this.checked)"> 全选</label>
+        <button class="small" onclick="bulkUsers('reset_password','重置密码')">批量重置密码</button>
+        <button class="small" onclick="bulkUsers('disable','停用')">批量停用</button>
+        <button class="small ghost" onclick="bulkUsers('enable','启用')">批量启用</button>
+        <button class="small danger" onclick="bulkUsers('delete','删除')">批量删除</button>
+        <span class="sub" id="sel-count"></span>
+      </div>
+      <p class="sub">重置密码后新密码为 <code>123456</code>，该用户下次登录必须先修改密码才能进入个人中心。</p>
+      <div class="err" id="users-err"></div>
+      <div id="user-list" style="margin-top:10px"></div>
     </div>
-    <div id="invite-new"></div>
-    <div class="err" id="invite-err"></div>
-    <p class="sub" style="margin-top:10px">点击邀请码展开详情（备注、生成/过期时间、剩余次数、注册链接），可随时作废。</p>
-    <div id="invite-list"></div>
   </div>
 
-  <div class="card">
-    <h2>用户与设备</h2>
-    <div id="user-list"></div>
+  <!-- 设备 -->
+  <div id="view-devices" style="display:none">
+    <div class="card">
+      <div class="backrow"><button class="ghost small" onclick="go('overview')">← 返回总览</button><h2 style="margin:0">设备管理</h2></div>
+      <div class="row" style="margin-bottom:10px">
+        <label class="chk"><input type="checkbox" id="dev-sel-all" onchange="toggleAllDev(this.checked)"> 全选</label>
+        <button class="small danger" onclick="bulkDevDelete()">批量删除设备</button>
+        <span class="sub" id="dev-sel-count"></span>
+      </div>
+      <div id="device-list"></div>
+    </div>
   </div>
 
-  <div class="card">
-    <h2>离线消息</h2>
-    <p class="sub">最多显示最近 100 条未投递消息。</p>
-    <div id="msg-list"></div>
+  <!-- 消息 -->
+  <div id="view-messages" style="display:none">
+    <div class="card">
+      <div class="backrow"><button class="ghost small" onclick="go('overview')">← 返回总览</button><h2 style="margin:0">离线消息</h2></div>
+      <p class="sub">最多显示最近 200 条待投递消息。</p>
+      <div id="msg-list"></div>
+    </div>
+  </div>
+
+  <!-- 邀请码 -->
+  <div id="view-invites" style="display:none">
+    <div class="card">
+      <div class="backrow"><button class="ghost small" onclick="go('overview')">← 返回总览</button><h2 style="margin:0">邀请码</h2></div>
+      <div class="row">
+        <input id="invite-hours" type="number" min="1" max="720" placeholder="有效小时数（默认 24）">
+        <input id="invite-note" placeholder="备注（可选）">
+        <button onclick="genInvite()">生成</button>
+      </div>
+      <div id="invite-new"></div>
+      <div class="err" id="invite-err"></div>
+      <p class="sub" style="margin-top:10px">点击邀请码展开详情（备注、生成/过期时间、剩余次数、注册链接），可随时作废。</p>
+      <div id="invite-list"></div>
+    </div>
   </div>
 </div>
+<div class="toast" id="toast"></div>
 <script>
 const $ = (id) => document.getElementById(id);
 function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 3000);
+}
 async function api(path, opts = {}) {
   const resp = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts));
   if (resp.status === 401) { location.replace('/admin/login'); throw new Error('未登录'); }
@@ -114,72 +175,180 @@ async function api(path, opts = {}) {
 }
 function fmt(ts) { return ts ? new Date(ts * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '-'; }
 function copyText(text) {
-  if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(text).catch(() => {});
-  }
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).catch(() => {});
   const ta = document.createElement('textarea');
-  ta.value = text;
-  ta.style.position = 'fixed';
-  ta.style.opacity = '0';
-  document.body.appendChild(ta);
-  ta.focus();
-  ta.select();
-  let ok = false;
-  try { ok = document.execCommand('copy'); } catch (_) {}
-  document.body.removeChild(ta);
-  return ok;
+  ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.focus(); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch (_) {}
+  document.body.removeChild(ta); return ok;
 }
 function flashBtn(btn, text) {
   if (!btn) return;
-  const old = btn.textContent;
-  btn.textContent = text;
-  btn.disabled = true;
+  const old = btn.textContent; btn.textContent = text; btn.disabled = true;
   setTimeout(() => { btn.textContent = old; btn.disabled = false; }, 1500);
 }
-let lastInvite = null;
 
-async function loadAll() {
+const VIEWS = ['overview', 'users', 'devices', 'messages', 'invites'];
+const CRUMB = { overview: '总览', users: '用户管理', devices: '设备管理', messages: '离线消息', invites: '邀请码' };
+function go(name) { location.hash = '#/' + name; }
+function showView(name) {
+  if (!CRUMB[name]) name = 'overview';
+  VIEWS.forEach(v => { $('view-' + v).style.display = (v === name ? '' : 'none'); });
+  $('crumb').textContent = CRUMB[name];
+  document.title = 'Anysend 管理后台 · ' + CRUMB[name];
+  const loader = { overview: loadOverview, users: loadUsers, devices: loadDevices, messages: loadMessages, invites: loadInvites }[name];
+  if (loader) loader().catch(e => { if (e.message !== '未登录') toast('加载失败：' + e.message); });
+}
+window.addEventListener('hashchange', () => showView((location.hash || '#/overview').slice(2)));
+
+async function loadOverview() {
   const stats = await api('/api/v1/admin/stats');
   const labels = { users: '用户', devices: '设备', groups: '群组', offline_messages: '离线消息', offline_blobs: '离线文件', invites: '邀请码', webhooks: 'Webhook' };
-  $('stats').innerHTML = Object.entries(stats).map(([k, v]) =>
-    `<div class="stat"><div class="num">${k === 'blob_disk_bytes' ? (v / 1048576).toFixed(1) + 'M' : v}</div><div class="lbl">${labels[k] || k}</div></div>`).join('');
-
+  const links = { users: 'users', devices: 'devices', offline_messages: 'messages', invites: 'invites' };
+  $('stats').innerHTML = Object.entries(stats).map(([k, v]) => {
+    const shown = k === 'blob_disk_bytes' ? (v / 1048576).toFixed(1) + 'M' : v;
+    const target = links[k];
+    return `<div class="stat"${target ? ` onclick="go('${target}')"` : ''}><div class="num">${shown}</div><div class="lbl">${labels[k] || k}${target ? ' ▸' : ''}</div></div>`;
+  }).join('');
   const settings = await api('/api/v1/admin/settings');
   $('sw-reg').className = 'switch' + (settings.allow_registration ? ' on' : '');
   $('retention').value = settings.retention_days;
-
-  const [users, devices, invites, messages] = await Promise.all([
-    api('/api/v1/admin/users'), api('/api/v1/admin/devices'),
-    api('/api/v1/admin/invites'), api('/api/v1/admin/messages?limit=100')
-  ]);
-
-  renderUsers(users, devices);
-  renderInvites(invites);
-  renderMessages(messages);
 }
 
-function renderUsers(users, devices) {
-  if (!users.length) { $('user-list').innerHTML = '<p class="sub">暂无用户。</p>'; return; }
+// ---------------- 用户 ----------------
+let usersCache = [];
+async function loadUsers() {
+  const users = await api('/api/v1/admin/users');
+  usersCache = users;
+  if (!users.length) { $('user-list').innerHTML = '<p class="sub">暂无用户。</p>'; $('sel-count').textContent = ''; return; }
   $('user-list').innerHTML = users.map(u => {
-    const devs = devices.filter(d => d.user_id === u.user_id);
-    return `<div class="item">
-      <div class="head">
-        <span><strong>${esc(u.username)}</strong> <code>${esc(u.user_id)}</code></span>
-        <button class="danger small" onclick="delUser('${esc(u.user_id)}')">删用户</button>
+    const n = u.device_count;
+    const badges = (u.disabled ? '<span class="badge warn">已停用</span>' : '') + (u.must_change_password ? '<span class="badge info">待改密</span>' : '');
+    return `<div class="urow">
+      <input type="checkbox" class="uchk" value="${esc(u.user_id)}" data-name="${esc(u.username)}" onchange="updateCount()">
+      <div class="main">
+        <strong>${esc(u.username)}</strong>${badges} <code>${esc(u.user_id)}</code>
+        <div class="meta">注册于 ${fmt(u.created_at)} · ${n} 台设备 · ${u.message_count} 条离线消息</div>
       </div>
-      <div class="meta">注册于 ${fmt(u.created_at)} · ${devs.length} 台设备 · ${u.message_count} 条离线消息</div>
-      ${devs.map(d => `<div class="dev">
-        <span>${esc(d.device_name)} · ${esc(d.platform)} · ${d.disabled ? '<strong style="color:#e5484d">已停用</strong>' : '正常'} · 活跃 ${fmt(d.last_seen_at)}</span>
-        <span class="row">
-          <button class="ghost small" onclick="toggleDev('${esc(d.device_id)}', ${!d.disabled})">${d.disabled ? '启用' : '停用'}</button>
-          <button class="danger small" onclick="delDev('${esc(d.device_id)}')">删设备</button>
-        </span>
-      </div>`).join('')}
+      <div class="ops">
+        <button class="small ghost" onclick="oneUser('${esc(u.user_id)}','reset_password','重置密码','${esc(u.username)}')">重置密码</button>
+        ${u.disabled
+          ? `<button class="small ghost" onclick="oneUser('${esc(u.user_id)}','enable','启用','${esc(u.username)}')">启用</button>`
+          : `<button class="small" onclick="oneUser('${esc(u.user_id)}','disable','停用','${esc(u.username)}')">停用</button>`}
+        <button class="small danger" onclick="oneUser('${esc(u.user_id)}','delete','删除','${esc(u.username)}')">删除</button>
+      </div>
     </div>`;
   }).join('');
+  $('sel-all').checked = false;
+  updateCount();
 }
+function updateCount() {
+  const n = document.querySelectorAll('.uchk:checked').length;
+  $('sel-count').textContent = n ? `已选 ${n} 个` : '';
+  $('sel-all').checked = n > 0 && n === document.querySelectorAll('.uchk').length;
+}
+window.toggleAll = (on) => { document.querySelectorAll('.uchk').forEach(c => c.checked = on); updateCount(); };
+const CONFIRM_TEXT = {
+  reset_password: (names) => `确认把选中的用户密码重置为 123456？\n\n${names}\n\n重置后这些用户下次登录必须先修改密码才能进入个人中心。`,
+  disable: (names) => `确认停用选中的用户？停用后无法登录。\n\n${names}`,
+  enable: (names) => `确认启用选中的用户？\n\n${names}`,
+  delete: (names) => `确认删除选中的用户？其全部设备与离线数据一并删除，且不可恢复。\n\n${names}`
+};
+window.bulkUsers = async (action, label) => {
+  const sel = [...document.querySelectorAll('.uchk:checked')];
+  if (!sel.length) { alert('请先勾选用户'); return; }
+  const names = sel.map(c => '· ' + c.dataset.name).join('\n');
+  const ids = sel.map(c => c.value);
+  if (!confirm(`${label} ${ids.length} 个用户？\n\n${names}`)) return;
+  if (action === 'delete') {
+    if (!confirm(`二次确认：真的要删除这 ${ids.length} 个用户及其全部设备吗？此操作不可恢复。`)) return;
+  } else if (!confirm(`二次确认：执行「${label}」？`)) return;
+  $('users-err').textContent = '';
+  try {
+    await api('/api/v1/admin/users/batch', { method: 'POST', body: JSON.stringify({ action, user_ids: ids }) });
+    toast(`${label}完成（${ids.length} 个用户）`);
+    loadUsers();
+  } catch (e) { $('users-err').textContent = e.message; }
+};
+window.oneUser = async (id, action, label, name) => {
+  if (!confirm(CONFIRM_TEXT[action](name))) return;
+  if (!confirm(`二次确认：对「${name}」执行「${label}」？`)) return;
+  $('users-err').textContent = '';
+  try {
+    await api('/api/v1/admin/users/batch', { method: 'POST', body: JSON.stringify({ action, user_ids: [id] }) });
+    toast(`${label}完成：${name}`);
+    loadUsers();
+  } catch (e) { $('users-err').textContent = e.message; }
+};
 
-function renderInvites(list) {
+// ---------------- 设备 ----------------
+async function loadDevices() {
+  const devices = await api('/api/v1/admin/devices');
+  if (!devices.length) { $('device-list').innerHTML = '<p class="sub">暂无设备。</p>'; return; }
+  $('device-list').innerHTML = devices.map(d => `<div class="urow">
+    <input type="checkbox" class="devchk" value="${esc(d.device_id)}" data-name="${esc(d.username)}/${esc(d.device_name)}" onchange="updateDevCount()">
+    <div class="main">
+      <strong>${esc(d.device_name)}</strong> <span class="sub">@${esc(d.username)}</span>
+      ${d.disabled ? '<span class="badge warn">已停用</span>' : ''}
+      <code>${esc(d.device_id)}</code>
+      <div class="meta">${esc(d.platform)} · 活跃 ${fmt(d.last_seen_at)} · ${d.pending_messages} 条待投递</div>
+    </div>
+    <div class="ops">
+      <button class="${d.disabled ? 'small ghost' : 'small'}" onclick="toggleDev('${esc(d.device_id)}', ${!d.disabled})">${d.disabled ? '启用' : '停用'}</button>
+      <button class="small danger" onclick="delDev('${esc(d.device_id)}','${esc(d.device_name)}')">删除</button>
+    </div>
+  </div>`).join('');
+  $('dev-sel-all').checked = false; updateDevCount();
+}
+function updateDevCount() {
+  const n = document.querySelectorAll('.devchk:checked').length;
+  $('dev-sel-count').textContent = n ? `已选 ${n} 台` : '';
+  $('dev-sel-all').checked = n > 0 && n === document.querySelectorAll('.devchk').length;
+}
+window.toggleAllDev = (on) => { document.querySelectorAll('.devchk').forEach(c => c.checked = on); updateDevCount(); };
+window.bulkDevDelete = async () => {
+  const sel = [...document.querySelectorAll('.devchk:checked')];
+  if (!sel.length) { alert('请先勾选设备'); return; }
+  const names = sel.map(c => '· ' + c.dataset.name).join('\n');
+  if (!confirm(`删除 ${sel.length} 台设备？解绑后需重新用绑定 Token 登录。\n\n${names}`)) return;
+  if (!confirm('二次确认：真的要删除这些设备？此操作不可恢复。')) return;
+  for (const c of sel) {
+    try { await api('/api/v1/admin/devices/' + c.value, { method: 'DELETE' }); } catch (e) { toast('删除失败：' + e.message); }
+  }
+  toast('已删除 ' + sel.length + ' 台设备');
+  loadDevices();
+};
+window.toggleDev = async (id, disabled) => {
+  if (!confirm(`确认${disabled ? '停用' : '启用'}该设备？${disabled ? '停用后该设备无法收发。' : ''}`)) return;
+  try { await api('/api/v1/admin/devices/' + id, { method: 'PATCH', body: JSON.stringify({ disabled }) }); loadDevices(); } catch (e) { alert(e.message); }
+};
+window.delDev = async (id, name) => {
+  if (!confirm(`删除设备「${name}」？`)) return;
+  if (!confirm('二次确认：此操作不可恢复。')) return;
+  try { await api('/api/v1/admin/devices/' + id, { method: 'DELETE' }); toast('已删除'); loadDevices(); } catch (e) { alert(e.message); }
+};
+
+// ---------------- 消息 ----------------
+async function loadMessages() {
+  const list = await api('/api/v1/admin/messages?limit=200');
+  if (!list.length) { $('msg-list').innerHTML = '<p class="sub">没有待投递的离线消息。</p>'; return; }
+  $('msg-list').innerHTML = list.map(m => `<div class="urow">
+    <div class="main">
+      <code>${esc(m.msg_id)}</code>
+      <div class="meta">投递到设备 <code>${esc(m.to_device_id)}</code> · 类型 ${esc(m.msg_type)} · 创建 ${fmt(m.created_at)} · 过期 ${fmt(m.expire_at)}</div>
+    </div>
+    <div class="ops"><button class="small danger" onclick="delMsg('${esc(m.msg_id)}')">删除</button></div>
+  </div>`).join('');
+}
+window.delMsg = async (id) => {
+  if (!confirm('删除该条离线消息？删除后设备再收不到它。')) return;
+  try { await api('/api/v1/admin/messages/delete', { method: 'POST', body: JSON.stringify({ msg_ids: [id] }) }); toast('已删除'); loadMessages(); } catch (e) { alert(e.message); }
+};
+
+// ---------------- 邀请码 ----------------
+let lastInvite = null;
+async function loadInvites() {
+  const list = await api('/api/v1/admin/invites');
   if (!list.length) { $('invite-list').innerHTML = '<p class="sub">暂无邀请码。</p>'; return; }
   const now = Date.now() / 1000;
   $('invite-list').innerHTML = list.map(i => {
@@ -198,29 +367,6 @@ function renderInvites(list) {
     </details>`;
   }).join('');
 }
-
-function renderMessages(list) {
-  if (!list.length) { $('msg-list').innerHTML = '<p class="sub">没有待投递的离线消息。</p>'; return; }
-  $('msg-list').innerHTML = list.map(m => `<div class="item">
-    <div class="head">
-      <span><code>${esc(m.msg_id)}</code></span>
-      <button class="danger small" onclick="delMsg('${esc(m.msg_id)}')">删消息</button>
-    </div>
-    <div class="meta">投递到设备 <code>${esc(m.to_device_id)}</code> · 类型 ${esc(m.msg_type)} · 创建 ${fmt(m.created_at)} · 过期 ${fmt(m.expire_at)}</div>
-  </div>`).join('');
-}
-
-window.toggleReg = async () => {
-  const next = !$('sw-reg').classList.contains('on');
-  const data = await api('/api/v1/admin/settings', { method: 'PUT', body: JSON.stringify({ allow_registration: next }) });
-  $('sw-reg').className = 'switch' + (data.allow_registration ? ' on' : '');
-};
-window.saveRetention = async () => {
-  const days = parseInt($('retention').value, 10);
-  if (!(days >= 1 && days <= 365)) { alert('天数需在 1~365 之间'); return; }
-  await api('/api/v1/admin/settings', { method: 'PUT', body: JSON.stringify({ retention_days: days }) });
-  alert('已保存');
-};
 window.genInvite = async () => {
   $('invite-err').textContent = ''; $('invite-new').innerHTML = '';
   const hours = parseInt($('invite-hours').value, 10) || 24;
@@ -231,48 +377,53 @@ window.genInvite = async () => {
       '<br><br><span class="row"><button class="ghost small" onclick="copyInvite(this, \'code\')">复制码</button>' +
       '<button class="ghost small" onclick="copyInvite(this, \'link\')">复制链接</button></span></div>';
     $('invite-note').value = ''; $('invite-hours').value = '';
-    loadAll();
+    toast('邀请码已生成');
+    loadInvites();
   } catch (e) { $('invite-err').textContent = e.message; }
 };
 window.copyInvite = (btn, what) => {
   if (!lastInvite) return;
   const text = what === 'link' ? lastInvite.link : lastInvite.code;
-  if (copyText(text)) flashBtn(btn, '已复制 ✓'); else alert('复制失败，请手动长按复制');
+  if (copyText(text)) toast('已复制'); else alert('复制失败，请手动选择复制');
 };
 window.copyInviteCode = (btn) => {
   const code = btn.closest('details').querySelector('summary code').textContent;
-  if (copyText(code)) flashBtn(btn, '已复制 ✓'); else alert('复制失败，请手动长按复制');
+  if (copyText(code)) toast('已复制邀请码'); else alert('复制失败，请手动选择复制');
 };
 window.copyRegLink = (btn) => {
   const code = btn.closest('details').querySelector('summary code').textContent;
   const link = location.origin + '/register?code=' + encodeURIComponent(code);
-  if (copyText(link)) flashBtn(btn, '已复制 ✓'); else alert('复制失败，请手动长按复制');
+  if (copyText(link)) toast('已复制注册链接'); else alert('复制失败，请手动选择复制');
 };
 window.delInvite = async (code) => {
   if (!confirm('作废邀请码 ' + code + '？作废后立即无法用于注册。')) return;
-  try { await api('/api/v1/admin/invites/' + code, { method: 'DELETE' }); loadAll(); } catch (e) { alert(e.message); }
+  try { await api('/api/v1/admin/invites/' + code, { method: 'DELETE' }); toast('已作废'); loadInvites(); } catch (e) { alert(e.message); }
 };
-window.delUser = async (id) => {
-  if (!confirm('删除该用户及其全部设备？此操作不可恢复。')) return;
-  try { await api('/api/v1/admin/users/' + id, { method: 'DELETE' }); loadAll(); } catch (e) { alert(e.message); }
+
+// ---------------- 设置 ----------------
+window.toggleReg = async () => {
+  const next = !$('sw-reg').classList.contains('on');
+  if (!confirm(`确认${next ? '开放' : '关闭'}新用户注册？`)) return;
+  try {
+    const data = await api('/api/v1/admin/settings', { method: 'PUT', body: JSON.stringify({ allow_registration: next }) });
+    $('sw-reg').className = 'switch' + (data.allow_registration ? ' on' : '');
+    toast('已保存');
+  } catch (e) { alert(e.message); }
 };
-window.delDev = async (id) => {
-  if (!confirm('删除该设备？此操作不可恢复。')) return;
-  try { await api('/api/v1/admin/devices/' + id, { method: 'DELETE' }); loadAll(); } catch (e) { alert(e.message); }
-};
-window.toggleDev = async (id, disabled) => {
-  try { await api('/api/v1/admin/devices/' + id, { method: 'PATCH', body: JSON.stringify({ disabled }) }); loadAll(); } catch (e) { alert(e.message); }
-};
-window.delMsg = async (id) => {
-  try { await api('/api/v1/admin/messages/delete', { method: 'POST', body: JSON.stringify({ msg_ids: [id] }) }); loadAll(); } catch (e) { alert(e.message); }
+window.saveRetention = async () => {
+  const days = parseInt($('retention').value, 10);
+  if (!(days >= 1 && days <= 365)) { alert('天数需在 1~365 之间'); return; }
+  if (!confirm(`确认把离线数据保留天数改为 ${days} 天？`)) return;
+  try { await api('/api/v1/admin/settings', { method: 'PUT', body: JSON.stringify({ retention_days: days }) }); toast('已保存'); } catch (e) { alert(e.message); }
 };
 
 $('logout-btn').addEventListener('click', async () => {
+  if (!confirm('确认退出登录？')) return;
   try { await api('/admin/logout', { method: 'POST' }); } catch (_) {}
   location.replace('/admin/login');
 });
 
-loadAll().catch(e => { if (e.message !== '未登录') alert('加载失败：' + e.message); });
+showView((location.hash || '#/overview').slice(2));
 </script>
 </body>
 </html>

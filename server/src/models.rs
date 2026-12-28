@@ -279,6 +279,8 @@ pub struct AdminUserRow {
     pub user_id: String,
     pub username: String,
     pub created_at: i64,
+    pub disabled: bool,
+    pub must_change_password: bool,
     pub device_count: i64,
     pub message_count: i64,
 }

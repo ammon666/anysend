@@ -53,7 +53,7 @@ impl AppConfig {
             blob_dir,
             admin_token: env::var("ADMIN_TOKEN").unwrap_or_else(|_| "change-me-admin-token".into()),
             public_url: env::var("PUBLIC_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:8080".into())
+                .unwrap_or_else(|_| "https://anysend-hub.664577.xyz".into())
                 .trim_end_matches('/')
                 .to_string(),
             relay_url: env::var("RELAY_URL")
@@ -66,7 +66,7 @@ impl AppConfig {
                 .trim_end_matches('/')
                 .to_string(),
             ntfy_public_url: env::var("NTFY_PUBLIC_URL")
-                .unwrap_or_default()
+                .unwrap_or_else(|_| "https://anysend-ntfy.664577.xyz".into())
                 .trim_end_matches('/')
                 .to_string(),
             ntfy_token,
