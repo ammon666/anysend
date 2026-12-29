@@ -356,7 +356,7 @@ curl -s -b /tmp/anysend_admin.cookie -X POST -H "Content-Type: application/json"
 | 变更 | 结果 |
 | :--- | :--- |
 | 任务栏图标 | runner 显式 `WM_SETICON`，任务栏按钮恢复 Anysend 图标（部分 Win11 下仅窗口类图标不生效）。 |
-| 安装时防火墙放行 | 安装器 `[Run]` 以 runas 执行 `netsh add rule name="AnysendLAN"`（一次 UAC）；已有规则或 `/SILENT` 静默升级自动跳过；规则按固定安装路径持久生效，卸载时清理。 |
+| 安装时防火墙放行 | 安装器安装完成段以 `ShellExec('runas')` 执行 `netsh add rule name="AnysendLAN"`（一次 UAC）；已有规则或 `/SILENT` 静默升级自动跳过；规则按固定安装路径持久生效，卸载时清理。 |
 | 安装时右键菜单 | 安装器写 HKCU 二级子菜单与 `{sendto}\Anysend\` 快捷方式，覆盖安装/升级幂等重写、始终指向新 exe；卸载随父键清理。 |
 | 应用内防火墙按钮 | 改用 `Start-Process netsh -ArgumentList @(...)` 提权，修复旧实现 cmd 引号二次解析导致 UAC 不弹、规则写不上的问题。 |
 | 托盘角标 | 打开会话改为已读后同步，读完未读数实时下降；收到新消息托盘红蓝闪烁提示后恢复。 |

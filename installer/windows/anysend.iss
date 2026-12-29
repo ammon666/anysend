@@ -69,9 +69,6 @@ Name: "{sendto}\Anysend\发送给自己"; Filename: "{app}\{#MyAppExeName}"; Par
 Name: "{sendto}\Anysend\发送给…"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--send-pick ""%1"""
 
 [Run]
-; 防火墙放行：安装时默认执行（弹一次 UAC）。规则按 exe 路径持久生效，
-; 升级路径固定不变，已有规则时 Check 跳过；/SILENT 静默升级时 runas 条目自动跳过。
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""AnysendLAN"" dir=in action=allow program=""{app}\{#MyAppExeName}"" enable=yes profile=any"; Flags: runas; RunOnceId: "AddFwRule"; Check: FirewallNeedsAdd
 ; 安装结束即自动拉起新版本（/SILENT 静默升级同样执行，保证替换后无缝重启）
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait
 
@@ -105,6 +102,28 @@ begin
     'advfirewall firewall show rule name="AnysendLAN"', '', SW_HIDE,
     ewWaitUntilTerminated, R);
   Result := R <> 0;
+end;
+
+// 安装完成后默认放行防火墙（弹一次 UAC；静默升级跳过——
+// 规则按 exe 路径持久生效，路径固定，无需重复添加；应用内按钮可兜底）
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  R: Integer;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    if (not WizardSilent) and FirewallNeedsAdd then
+    begin
+      try
+        ShellExec('runas', ExpandConstant('{sys}\netsh.exe'),
+          'advfirewall firewall add rule name="AnysendLAN" dir=in action=allow program="' +
+          ExpandConstant('{app}\{#MyAppExeName}') + '" enable=yes profile=any',
+          '', SW_HIDE, ewWaitUntilTerminated, R);
+      except
+        // 用户取消 UAC：跳过，应用内「防火墙放行」按钮可兜底
+      end;
+    end;
+  end;
 end;
 
 // 卸载时清理防火墙放行规则（弹一次 UAC，用户取消则跳过不阻塞卸载）

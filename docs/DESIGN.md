@@ -428,7 +428,7 @@ Windows 实测反馈 4 项，最终行为如下：
 
 - **任务栏图标**：runner 创建窗口后显式 `WM_SETICON`（ICON_BIG/ICON_SMALL，取 `IDI_APP_ICON`）。此前只依赖窗口类 `hIcon`，部分 Win11 版本下不生效，任务栏按钮无图标；显式设置后 hide/show、静默启动均保留。
 - **防火墙与右键菜单改到安装时注册**（安装器 `installer/windows/anysend.iss`）：
-  - 防火墙：`[Run]` 里 `netsh advfirewall firewall add rule name="AnysendLAN" ... program="{app}\anysend_client.exe"`，`Flags: runas` 弹一次 UAC；`Check: FirewallNeedsAdd` 保证已有同名规则时跳过（幂等）；安装路径固定为 `{localappdata}\Programs\Anysend`，升级路径不变、规则持续有效，`/SILENT` 自动更新时 runas 条目自动跳过不弹窗；卸载时 `CurUninstallStepChanged` 用 runas `netsh delete rule` 清理（用户取消 UAC 不阻塞卸载）。
+  - 防火墙：安装完成段 `[Code] CurStepChanged(ssPostInstall)` 用 `ShellExec('runas', netsh advfirewall firewall add rule name="AnysendLAN" ...)` 弹一次 UAC（`[Run]` 段无 runas flag，必须走 Code）；`FirewallNeedsAdd` 查询已有同名规则时跳过（幂等）；静默升级（`WizardSilent`）直接跳过不弹窗——安装路径固定为 `{localappdata}\Programs\Anysend`，升级路径不变、规则持续有效；卸载时 `CurUninstallStepChanged` 用 runas `netsh delete rule` 清理（用户取消 UAC 不阻塞卸载）。
   - 右键菜单：`[Registry]` 写 HKCU `Software\Classes\*\shell\Anysend` 二级子菜单（发送给自己 / 发送给…，command 指向当前 exe），父键 `uninsdeletekey` 卸载整棵清理；同时写旧版单层 `command` 键的 deletekey 兜底。[Icons] 在 `{sendto}\Anysend\` 下创建「发送给自己 / 发送给…」快捷方式。覆盖安装/升级时每次重写，始终指向新版本 exe。
   - 应用内「防火墙放行」按钮保留为兜底并修复：改用 PowerShell `Start-Process netsh -ArgumentList @(...)` 直接提权，旧实现 `cmd /c` 单字符串引号被二次解析吃掉，导致 netsh 静默失败且 UAC 不弹。
 - **托盘角标实时刷新与新消息闪烁**：`openConversation` 里角标同步从 `markRead` 之前移到之后（旧顺序导致读完未读数下降但角标永远不变）；收到新消息且窗口不在前台时，托盘图标红蓝角标交替闪烁约 2.5s 后恢复（`flashTrayIncoming`，420ms/次 × 6），角标同步或清零会打断闪烁并直接生效。
