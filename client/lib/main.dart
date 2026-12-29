@@ -69,7 +69,7 @@ class _AnysendAppState extends State<AnysendApp> {
     final info = await _controller.updates.checkOnStartup();
     if (info == null) return;
     final ctx = rootNavKey.currentContext;
-    if (ctx == null) return;
+    if (ctx == null || !ctx.mounted) return;
     await showUpdateDialog(ctx, _controller.updates);
   }
 
