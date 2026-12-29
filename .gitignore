@@ -18,3 +18,11 @@ Thumbs.db
 .vscode/
 .idea/
 server/*.log
+
+# CI 产物 / 本地临时
+installer/output/
+anysend-android*.apk
+anysend-windows*.zip
+anysend-*-checksums.json
+android-checksums.json
+windows-checksums.json

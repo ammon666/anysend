@@ -8,6 +8,7 @@ on:
       - "v*"
     paths:
       - 'client/**'
+      - 'installer/**'
       - '.github/workflows/build-client-windows.yml'
   workflow_dispatch:
 
@@ -27,23 +28,86 @@ jobs:
         with:
           channel: stable
 
+      - name: Read version from pubspec
+        id: ver
+        shell: pwsh
+        run: |
+          $line = (Select-String -Path pubspec.yaml -Pattern '^version:').Line
+          $m = [regex]::Match($line, '^version:\s*(\d+\.\d+\.\d+)\+(\d+)')
+          if (-not $m.Success) { Write-Error "cannot parse pubspec version: $line"; exit 1 }
+          "name=$($m.Groups[1].Value)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "build=$($m.Groups[2].Value)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: version.dart must match pubspec
+        shell: pwsh
+        run: |
+          $t = Get-Content lib/version.dart -Raw
+          if ($t -notmatch "kAppVersion = '${{ steps.ver.outputs.name }}'") {
+            Write-Error "lib/version.dart kAppVersion != pubspec version"; exit 1 }
+          if ($t -notmatch "kAppBuild = ${{ steps.ver.outputs.build }}") {
+            Write-Error "lib/version.dart kAppBuild != pubspec build"; exit 1 }
+
       - run: flutter config --enable-windows-desktop
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter build windows --release
 
-      - name: Package Windows ZIP
+      - name: Package portable ZIP (green edition)
         shell: pwsh
         run: |
           Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath "../anysend-windows-x64.zip" -Force
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $cand = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          )
+          $exe = $cand | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $exe) { Write-Error "ISCC.exe not found after choco install"; exit 1 }
+          "ISCC=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build per-user setup.exe (no UAC)
+        shell: pwsh
+        run: |
+          $root = (Resolve-Path "..").Path
+          $src  = Join-Path $PWD.Path "build\windows\x64\runner\Release"
+          $out  = Join-Path $root "installer\output"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          & $env:ISCC "/DSrcDir=$src" "/DAppVersion=${{ steps.ver.outputs.name }}" `
+            "/DAppBuild=${{ steps.ver.outputs.build }}" "/DOutDir=$out" `
+            (Join-Path $root "installer\windows\anysend.iss")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem $out | Select-Object Name, Length
+
+      - name: Write windows-checksums.json
+        shell: pwsh
+        run: |
+          $root = (Resolve-Path "..").Path
+          $setup = Get-ChildItem (Join-Path $root "installer\output\anysend-setup-*.exe") | Select-Object -First 1
+          if (-not $setup) { Write-Error "setup.exe missing"; exit 1 }
+          $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+          $json = @{ $setup.Name = $hash } | ConvertTo-Json -Compress
+          [IO.File]::WriteAllText((Join-Path $root "installer\output\windows-checksums.json"), $json)
+          Get-Content (Join-Path $root "installer\output\windows-checksums.json")
 
       - uses: actions/upload-artifact@v4
         with:
           name: anysend-windows-x64
           path: anysend-windows-x64.zip
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anysend-windows-setup
+          path: installer/output/
+
       - name: Attach to GitHub Release (on tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: anysend-windows-x64.zip
+          files: |
+            anysend-windows-x64.zip
+            installer/output/anysend-setup-*.exe
+            installer/output/windows-checksums.json
