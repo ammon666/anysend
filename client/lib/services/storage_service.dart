@@ -15,6 +15,8 @@ class StorageService implements AvatarPersist {
   static const _kSkipUpdateVersion = 'anysend_skip_update_version';
   static const _kLastUpdateCheck = 'anysend_last_update_check';
   static const _kAvatarPrefix = 'anysend_avatar_v1|';
+  static const _kThemeMode = 'anysend_theme_mode';
+  static const _kConvPrefsPrefix = 'anysend_conv_prefs_v1|';
 
   Future<ClientSession?> loadSession() async {
     final prefs = await SharedPreferences.getInstance();
@@ -153,6 +155,43 @@ class StorageService implements AvatarPersist {
   Future<void> setLastUpdateCheck(int millis) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_kLastUpdateCheck, millis);
+  }
+
+  // ---------- 主题模式（system / light / dark） ----------
+  Future<String> loadThemeMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    final v = prefs.getString(_kThemeMode);
+    return (v == 'light' || v == 'dark') ? v! : 'system';
+  }
+
+  Future<void> saveThemeMode(String mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (mode == 'system') {
+      await prefs.remove(_kThemeMode);
+    } else {
+      await prefs.setString(_kThemeMode, mode);
+    }
+  }
+
+  // ---------- 会话本地偏好（置顶 / 免打扰 / 已读水位 / 草稿） ----------
+  // 存储层只负责按账号存取一段 JSON 字符串，编解码在 ConversationPrefs 里做，
+  // 避免两个 service 互相 import。
+  Future<String?> readConvPrefs(String ownerId) async {
+    if (ownerId.isEmpty) return null;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString('$_kConvPrefsPrefix$ownerId');
+  }
+
+  Future<void> writeConvPrefs(String ownerId, String encoded) async {
+    if (ownerId.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('$_kConvPrefsPrefix$ownerId', encoded);
+  }
+
+  Future<void> removeConvPrefs(String ownerId) async {
+    if (ownerId.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('$_kConvPrefsPrefix$ownerId');
   }
 
   // ---------- 头像本地缓存（键含版本号：版本不变就不会再发请求） ----------

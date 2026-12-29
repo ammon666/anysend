@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import '../models/app_models.dart';
 import '../services/anysend_controller.dart';
 import '../services/platform_shell_service.dart';
+import '../utils/chat_time.dart';
 import '../utils/toast.dart';
 import '../widgets/user_avatar.dart';
 import 'chat_screen.dart';
@@ -41,6 +42,9 @@ class _HomeScreenState extends State<HomeScreen>
   bool _dragging = false;
   bool _listCollapsed = false;
   _ConversationSel? _selected;
+
+  /// 当前展开左滑操作的会话（同一时刻只允许一行露出按钮）
+  String? _swipeId;
 
   static const double _splitBreakpoint = 900;
 
@@ -653,10 +657,168 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  Widget _buildListPane(BuildContext context, AnysendController c, ClientSession s) {
+  // =========================================================================
+  // 会话列表（微信化）：未读角标 / 置顶 / 免打扰 / 草稿预览 / 左滑快捷操作
+  // =========================================================================
+
+  List<_ConvEntry> _conversationEntries(
+    BuildContext context,
+    AnysendController c,
+    ClientSession s,
+  ) {
     final cs = Theme.of(context).colorScheme;
-    final webhookCount = c.messagesFor('webhook').length;
     final selId = _selected?.conversationId;
+    final out = <_ConvEntry>[];
+
+    void add({
+      required String id,
+      required String title,
+      required Widget leading,
+      required VoidCallback onTap,
+      required String emptySubtitle,
+      bool showSender = false,
+    }) {
+      final msgs = c.messagesFor(id);
+      final last = msgs.isEmpty ? null : msgs.last;
+      final draft = c.draftFor(id);
+      final hasDraft = draft.trim().isNotEmpty;
+      final plain = (last?.text ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+      String preview;
+      if (hasDraft) {
+        preview = '[草稿] ${draft.replaceAll(RegExp(r'\s+'), ' ').trim()}';
+      } else if (last != null) {
+        final who = showSender && !last.isMine
+            ? '${last.fromDisplayName}: '
+            : '';
+        preview = plain.isEmpty ? '[消息]' : '$who$plain';
+      } else {
+        preview = emptySubtitle;
+      }
+
+      out.add(
+        _ConvEntry(
+          conversationId: id,
+          title: title,
+          preview: preview,
+          isDraft: hasDraft,
+          timeLabel: last == null
+              ? ''
+              : formatListTimeLabel(toBeijing(last.createdAt)),
+          unread: c.unreadFor(id),
+          pinned: c.isPinned(id),
+          muted: c.isMuted(id),
+          sortTime: last?.createdAt ?? 0,
+          leading: leading,
+          onTap: onTap,
+          selected: selId == id,
+        ),
+      );
+    }
+
+    add(
+      id: 'webhook',
+      title: 'Webhook 通知',
+      emptySubtitle: c.webhooks.isEmpty
+          ? '还没有 Webhook 接入'
+          : '${c.webhooks.length} 个接入端点',
+      leading: CircleAvatar(
+        backgroundColor: cs.tertiaryContainer,
+        child: Icon(Icons.webhook_rounded, color: cs.onTertiaryContainer),
+      ),
+      onTap: () => _openChat(
+        title: 'Webhook 通知',
+        conversationId: 'webhook',
+        isWebhook: true,
+      ),
+    );
+
+    for (final g in c.groups) {
+      add(
+        id: g.groupId,
+        title: g.name,
+        emptySubtitle: '${g.memberUserIds.length} 名成员',
+        showSender: true,
+        leading: CircleAvatar(
+          backgroundColor: cs.secondaryContainer,
+          child: Icon(Icons.groups_rounded, color: cs.onSecondaryContainer),
+        ),
+        onTap: () => _openChat(
+          title: g.name,
+          conversationId: g.groupId,
+          groupId: g.groupId,
+        ),
+      );
+    }
+
+    for (final u in c.directory) {
+      final isSelf = u.userId == s.userId;
+      final hasLan = c.hasFreshLanPeerForUser(u.userId);
+      final statusColor = hasLan
+          ? Colors.teal
+          : u.online
+          ? Colors.green
+          : Colors.grey;
+      add(
+        id: u.userId,
+        title: isSelf ? '我的其他设备' : u.username,
+        emptySubtitle:
+            '${u.devices.length} 台设备'
+            '@${u.username}',
+        showSender: true,
+        leading: Stack(
+          children: [
+            UserAvatar(
+              userId: u.userId,
+              username: u.username,
+              avatarVersion: u.avatarVersion,
+              baseUrl: c.avatarBaseUrl,
+              size: 44,
+            ),
+            Positioned(
+              right: 0,
+              bottom: 0,
+              child: Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: statusColor,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: Theme.of(context).scaffoldBackgroundColor,
+                    width: 2,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        onTap: () => _openChat(
+          title: isSelf ? '我的其他设备' : u.username,
+          conversationId: u.userId,
+          targetUserId: u.userId,
+        ),
+      );
+    }
+
+    // 置顶优先，其次按最后一条消息时间倒序，没有聊过的排最后
+    out.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      if (a.sortTime != b.sortTime) return b.sortTime.compareTo(a.sortTime);
+      return a.title.compareTo(b.title);
+    });
+    return out;
+  }
+
+  Widget _buildListPane(
+    BuildContext context,
+    AnysendController c,
+    ClientSession s,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    final entries = _conversationEntries(context, c, s);
+    final devices = _otherSelfDevices();
+    final unreadTotal = c.totalUnread;
 
     return RefreshIndicator(
       onRefresh: () async {
@@ -666,117 +828,35 @@ class _HomeScreenState extends State<HomeScreen>
       child: ListView(
         padding: const EdgeInsets.only(bottom: 96),
         children: [
-          // Webhook 通知收件箱
-          ListTile(
-            selected: selId == 'webhook',
-            selectedTileColor: cs.primaryContainer.withValues(alpha: 0.35),
-            leading: CircleAvatar(
-              backgroundColor: cs.tertiaryContainer,
-              child: Icon(
-                Icons.webhook_rounded,
-                color: cs.onTertiaryContainer,
-              ),
-            ),
-            title: const Text('Webhook 通知收件箱'),
-            subtitle: Text(
-              webhookCount == 0 ? '暂无外部告警或通知' : '共 $webhookCount 条记录',
-            ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => _openChat(
-              title: 'Webhook 通知',
-              conversationId: 'webhook',
-              isWebhook: true,
-            ),
-          ),
-          const Divider(height: 1),
-
-          // 群聊列表
-          if (c.groups.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
-              child: Text(
-                '群聊 (${c.groups.length})',
-                style: Theme.of(context).textTheme.labelMedium
-                    ?.copyWith(color: cs.onSurfaceVariant),
-              ),
-            ),
-            ...c.groups.map((g) {
-              final lastMsg = c.messagesFor(g.groupId).lastOrNull;
-              return ListTile(
-                selected: selId == g.groupId,
-                selectedTileColor: cs.primaryContainer.withValues(alpha: 0.35),
-                leading: CircleAvatar(
-                  backgroundColor: cs.secondaryContainer,
-                  child: Icon(
-                    Icons.groups_rounded,
-                    color: cs.onSecondaryContainer,
-                  ),
-                ),
-                title: Text(g.name),
-                subtitle: Text(
-                  lastMsg != null
-                      ? '${lastMsg.fromDisplayName}: ${lastMsg.text}'
-                      : '${g.memberUserIds.length} 名成员',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _openChat(
-                  title: g.name,
-                  conversationId: g.groupId,
-                  groupId: g.groupId,
-                ),
-              );
-            }),
-            const Divider(height: 1),
-          ],
-
-          // 自己其它设备（发送给自己）
-          if (_otherSelfDevices().isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
-              child: Text(
-                '我的设备',
-                style: Theme.of(context).textTheme.labelMedium
-                    ?.copyWith(color: cs.onSurfaceVariant),
-              ),
-            ),
-            ..._otherSelfDevices().map(
-              (d) => ListTile(
-                dense: true,
-                leading: Icon(
-                  d.platform.contains('win')
-                      ? Icons.desktop_windows_rounded
-                      : d.platform.contains('android')
-                      ? Icons.android_rounded
-                      : Icons.devices_other_rounded,
-                ),
-                title: Text(d.deviceName),
-                subtitle: Text(d.deviceId == c.session?.deviceId ? '当前设备' : '发送给自己'),
-                trailing: d.deviceId == c.session?.deviceId
-                    ? const Icon(Icons.check_circle_outline, size: 18)
-                    : const Icon(Icons.send_rounded, size: 18),
-                onTap: d.deviceId == c.session?.deviceId
-                    ? null
-                    : () => _openChat(
-                        title: '我的其他设备',
-                        conversationId: c.session!.userId,
-                        targetUserId: c.session!.userId,
-                      ),
-              ),
-            ),
-            const Divider(height: 1),
-          ],
-
-          // 用户与设备列表
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
-            child: Text(
-              '联系人 (${c.directory.length})',
-              style: Theme.of(context).textTheme.labelMedium
-                  ?.copyWith(color: cs.onSurfaceVariant),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+            child: Row(
+              children: [
+                Text(
+                  '消息',
+                  style: Theme.of(context).textTheme.labelLarge
+                      ?.copyWith(color: cs.onSurface),
+                ),
+                const Spacer(),
+                if (unreadTotal > 0)
+                  Text(
+                    '$unreadTotal 条未读',
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: cs.error),
+                  ),
+              ],
             ),
           ),
+          ...entries.map((e) => _buildConvRow(context, e)),
+
+          if (entries.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(32),
+              child: Center(
+                child: Text('暂无会话，下拉刷新或点右下角新建群聊'),
+              ),
+            ),
+
           if (c.directory.isEmpty &&
               (c.loadingDirectory || c.directoryError != null))
             Padding(
@@ -804,100 +884,471 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                 ],
               ),
-            )
-          else if (c.directory.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(32),
-              child: Center(child: Text('暂无联系人，下拉刷新')),
             ),
-          ...c.directory.map((DirectoryUser u) {
-            final hasLan = c.hasFreshLanPeerForUser(u.userId);
-            final isSelf = u.userId == s.userId;
-            final statusText = hasLan
-                ? '局域网直连'
-                : u.online
-                ? '在线'
-                : '离线(支持离线发)';
-            final statusColor =
-                hasLan ? Colors.teal : u.online ? Colors.green : Colors.grey;
-            final lastMsg = c.messagesFor(u.userId).lastOrNull;
 
-            return ListTile(
-              selected: selId == u.userId,
-              selectedTileColor: cs.primaryContainer.withValues(alpha: 0.35),
-              leading: Stack(
+          // 自己其它设备（快捷发给自己）
+          if (devices.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 18, 16, 6),
+              child: Text(
+                '我的设备',
+                style: Theme.of(context).textTheme.labelMedium
+                    ?.copyWith(color: cs.onSurfaceVariant),
+              ),
+            ),
+            ...devices.map(
+              (d) => ListTile(
+                dense: true,
+                leading: Icon(
+                  d.platform.contains('win')
+                      ? Icons.desktop_windows_rounded
+                      : d.platform.contains('android')
+                      ? Icons.android_rounded
+                      : Icons.devices_other_rounded,
+                ),
+                title: Text(d.deviceName),
+                subtitle: Text(
+                  d.deviceId == c.session?.deviceId ? '当前设备' : '发送给自己',
+                ),
+                trailing: d.deviceId == c.session?.deviceId
+                    ? const Icon(Icons.check_circle_outline, size: 18)
+                    : const Icon(Icons.send_rounded, size: 18),
+                onTap: d.deviceId == c.session?.deviceId
+                    ? null
+                    : () => _openChat(
+                        title: '我的其他设备',
+                        conversationId: c.session!.userId,
+                        targetUserId: c.session!.userId,
+                      ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildConvRow(BuildContext context, _ConvEntry e) {
+    final cs = Theme.of(context).colorScheme;
+    final c = widget.controller;
+    final bg = e.selected
+        ? cs.primaryContainer.withValues(alpha: 0.35)
+        : cs.surface;
+
+    final row = InkWell(
+      onTap: () {
+        if (_swipeId != null) {
+          setState(() => _swipeId = null);
+          return;
+        }
+        e.onTap();
+      },
+      onLongPress: () => _showConvMenu(context, e),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: cs.outlineVariant.withValues(alpha: 0.4),
+              width: 0.6,
+            ),
+          ),
+        ),
+        child: Row(
+          children: [
+            e.leading,
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  UserAvatar(
-                    userId: u.userId,
-                    username: u.username,
-                    avatarVersion: u.avatarVersion,
-                    baseUrl: c.avatarBaseUrl,
-                    size: 40,
-                  ),
-                  Positioned(
-                    right: 0,
-                    bottom: 0,
-                    child: Container(
-                      width: 12,
-                      height: 12,
-                      decoration: BoxDecoration(
-                        color: statusColor,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: Theme.of(context).scaffoldBackgroundColor,
-                          width: 2,
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          e.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
+                      if (e.pinned) ...[
+                        const SizedBox(width: 5),
+                        Icon(
+                          Icons.push_pin_rounded,
+                          size: 14,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ],
+                      if (e.muted) ...[
+                        const SizedBox(width: 5),
+                        Icon(
+                          Icons.notifications_off_outlined,
+                          size: 14,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    e.preview,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: e.isDraft ? cs.error : cs.onSurfaceVariant,
                     ),
                   ),
                 ],
               ),
-              title: Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      isSelf ? '${u.displayName} (我的多设备)' : u.displayName,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+            ),
+            const SizedBox(width: 10),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  e.timeLabel,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: cs.onSurfaceVariant,
                   ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: statusColor.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      statusText,
-                      style: TextStyle(fontSize: 10, color: statusColor),
-                    ),
-                  ),
-                ],
+                ),
+                const SizedBox(height: 6),
+                if (e.unread > 0)
+                  _UnreadBadge(count: e.unread, muted: e.muted)
+                else
+                  const SizedBox(width: 18, height: 18),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+
+    return _SwipeActionsRow(
+      key: ValueKey('swipe_${e.conversationId}'),
+      background: bg,
+      open: _swipeId == e.conversationId,
+      onOpenChanged: (open) =>
+          setState(() => _swipeId = open ? e.conversationId : null),
+      actions: [
+        _SwipeAction(
+          label: e.pinned ? '取消置顶' : '置顶',
+          icon: Icons.push_pin_rounded,
+          tint: const Color(0xFFF09C3C),
+          onTap: () {
+            c.togglePin(e.conversationId);
+            _closeSwipe();
+          },
+        ),
+        _SwipeAction(
+          label: e.muted ? '取消免打扰' : '免打扰',
+          icon: Icons.notifications_off_outlined,
+          tint: const Color(0xFF8A94A6),
+          onTap: () {
+            c.toggleMute(e.conversationId);
+            _closeSwipe();
+          },
+        ),
+        _SwipeAction(
+          label: '已读',
+          icon: Icons.done_all,
+          tint: const Color(0xFF4C9A6A),
+          onTap: () {
+            c.openConversation(e.conversationId);
+            _closeSwipe();
+          },
+        ),
+      ],
+      child: row,
+    );
+  }
+
+  void _closeSwipe() {
+    if (_swipeId != null) setState(() => _swipeId = null);
+  }
+
+  void _showConvMenu(BuildContext context, _ConvEntry e) {
+    final c = widget.controller;
+    _closeSwipe();
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              enabled: false,
+              title: Text(
+                e.title,
+                style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               subtitle: Text(
-                lastMsg != null
-                    ? lastMsg.text
-                    : '${u.devices.length} 台设备 · @${u.username}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                e.unread > 0 ? '${e.unread} 条未读' : '无未读',
               ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _openChat(
-                title: isSelf ? '我的其他设备' : u.displayName,
-                conversationId: u.userId,
-                targetUserId: u.userId,
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: Icon(
+                e.pinned ? Icons.mark_chat_unread : Icons.push_pin,
               ),
-            );
-          }),
-        ],
+              title: Text(e.pinned ? '取消置顶' : '置顶会话'),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                c.togglePin(e.conversationId);
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                e.muted
+                    ? Icons.notifications_active_outlined
+                    : Icons.notifications_off_outlined,
+              ),
+              title: Text(e.muted ? '取消免打扰' : '开启免打扰'),
+              subtitle: const Text('不弹通知、不响铃，仍统计未读'),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                c.toggleMute(e.conversationId);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.done_all),
+              title: const Text('标记为已读'),
+              enabled: e.unread > 0,
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                c.openConversation(e.conversationId);
+              },
+            ),
+            if (e.isDraft)
+              ListTile(
+                leading: const Icon(Icons.delete_sweep_outlined),
+                title: const Text('丢弃草稿'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  c.clearDraft(e.conversationId);
+                },
+              ),
+          ],
+        ),
       ),
     );
   }
 }
 
+/// 会话列表行数据（已从 controller 取好未读 / 置顶 / 草稿等状态）
+class _ConvEntry {
+  const _ConvEntry({
+    required this.conversationId,
+    required this.title,
+    required this.preview,
+    required this.isDraft,
+    required this.timeLabel,
+    required this.unread,
+    required this.pinned,
+    required this.muted,
+    required this.sortTime,
+    required this.leading,
+    required this.onTap,
+    required this.selected,
+  });
+
+  final String conversationId;
+  final String title;
+  final String preview;
+  final bool isDraft;
+  final String timeLabel;
+  final int unread;
+  final bool pinned;
+  final bool muted;
+  final int sortTime;
+  final Widget leading;
+  final VoidCallback onTap;
+  final bool selected;
+}
+
+/// 未读角标：超过 99 显示 99+；免打扰会话用灰色，与微信一致
+class _UnreadBadge extends StatelessWidget {
+  const _UnreadBadge({required this.count, required this.muted});
+
+  final int count;
+  final bool muted;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final label = count > 99 ? '99+' : '$count';
+    final bg = muted ? cs.onSurfaceVariant : const Color(0xFFFA5151);
+    return Container(
+      constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+      padding: EdgeInsets.symmetric(horizontal: label.length > 2 ? 5 : 0),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Text(
+        label,
+        textAlign: TextAlign.center,
+        style: const TextStyle(
+          fontSize: 11,
+          color: Colors.white,
+          fontWeight: FontWeight.w600,
+          height: 1.2,
+        ),
+      ),
+    );
+  }
+}
+
+/// 左滑快捷操作按钮
+class _SwipeAction extends StatelessWidget {
+  const _SwipeAction({
+    required this.label,
+    required this.icon,
+    required this.tint,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final Color tint;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        width: 68,
+        color: tint,
+        alignment: Alignment.center,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 20, color: Colors.white),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 11, color: Colors.white),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 微信式左滑容器：横向拖拽露出右侧按钮，松手吸附；同一列表只允许一行展开。
+class _SwipeActionsRow extends StatefulWidget {
+  const _SwipeActionsRow({
+    super.key,
+    required this.actions,
+    required this.child,
+    required this.background,
+    required this.open,
+    required this.onOpenChanged,
+  });
+
+  final List<Widget> actions;
+  final Widget child;
+  final Color background;
+  final bool open;
+  final ValueChanged<bool> onOpenChanged;
+
+  @override
+  State<_SwipeActionsRow> createState() => _SwipeActionsRowState();
+}
+
+class _SwipeActionsRowState extends State<_SwipeActionsRow> {
+  static const double _actionWidth = 68;
+  double _dx = 0;
+  double _base = 0;
+  bool _dragging = false;
+
+  double get _maxDx => widget.actions.length * _actionWidth;
+
+  @override
+  void initState() {
+    super.initState();
+    _dx = widget.open ? _maxDx : 0;
+  }
+
+  @override
+  void didUpdateWidget(covariant _SwipeActionsRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.open != widget.open) {
+      setState(() => _dx = widget.open ? _maxDx : 0);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shift = _dx < 0 ? 0.0 : (_dx > _maxDx ? _maxDx : _dx);
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragStart: (d) {
+        setState(() {
+          _dragging = true;
+          _base = _dx;
+        });
+      },
+      onHorizontalDragUpdate: (d) {
+        setState(() {
+          var next = _base - d.delta.dx;
+          if (next < 0) next = next * 0.25; // 右滑过界做一点阻尼回弹感
+          if (next > _maxDx) next = _maxDx;
+          _dx = next;
+        });
+      },
+      onHorizontalDragEnd: (_) {
+        final open = _dx > _maxDx * 0.34;
+        setState(() {
+          _dragging = false;
+          _dx = open ? _maxDx : 0;
+        });
+        widget.onOpenChanged(open);
+      },
+      onHorizontalDragCancel: () => setState(() {
+        _dragging = false;
+        _dx = widget.open ? _maxDx : 0;
+      }),
+      child: ClipRect(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: widget.actions,
+              ),
+            ),
+            // 前景整行不透明，滑动时盖住右侧露出的按钮
+            Positioned.fill(
+              child: AnimatedContainer(
+                duration: _dragging
+                    ? Duration.zero
+                    : const Duration(milliseconds: 180),
+                curve: Curves.easeOut,
+                transform: Matrix4.translationValues(
+                  -shift,
+                  0,
+                  0,
+                ),
+                color: widget.background,
+                child: widget.child,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 /// 分享发送结果汇总
 class _ShareSendReport {
   int sent = 0;

@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/app_models.dart';
 import 'api_service.dart';
+import 'conversation_prefs.dart';
 import 'crypto_service.dart';
 import 'lan_service.dart';
 import 'p2p_service.dart';
@@ -42,6 +44,20 @@ class AnysendController extends ChangeNotifier {
   ClientSession? session;
   bool loading = true;
 
+  /// 会话本地偏好（置顶 / 免打扰 / 已读水位 / 草稿），仅存本机
+  late final ConversationPrefs convs = ConversationPrefs(storage);
+
+  /// 主题模式：system / light / dark
+  String themeMode = 'system';
+
+  Future<void> setThemeMode(String mode) async {
+    if (mode != 'system' && mode != 'light' && mode != 'dark') return;
+    if (mode == themeMode) return;
+    themeMode = mode;
+    notifyListeners();
+    await storage.saveThemeMode(mode);
+  }
+
   /// 联系人/群组目录是否已加载（用于分享唤起时等待目录就绪）
   bool directoryLoaded = false;
   bool loadingDirectory = false;
@@ -72,6 +88,7 @@ class AnysendController extends ChangeNotifier {
       pendingExternalMode = initialSendMode;
     }
     AvatarCache.persist = storage;
+    themeMode = await storage.loadThemeMode();
     session = await storage.loadSession();
     messages = await storage.loadMessages();
     _msgIds
@@ -79,6 +96,7 @@ class AnysendController extends ChangeNotifier {
       ..addAll(messages.map((m) => m.msgId));
     // 先用本地缓存的联系人目录渲染，后台再静默刷新
     if (session != null) {
+      await convs.load(session!.userId);
       final cached = await storage.loadDirectoryCache();
       if (cached != null) {
         directory = cached.users;
@@ -129,6 +147,115 @@ class AnysendController extends ChangeNotifier {
   void clearConversationNotifications(String conversationId) {
     if (conversationId.isEmpty) return;
     unawaited(shell.cancelConversationNotifications(conversationId));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 微信化的会话状态：未读 / 置顶 / 免打扰 / 草稿（全部设备本地）
+  // ---------------------------------------------------------------------------
+
+  /// 某会话的未读数：对方发来、且晚于已读水位的历史消息条数
+  int unreadFor(String conversationId) {
+    final since = convs.lastReadAt(conversationId);
+    var n = 0;
+    for (final m in messages) {
+      if (m.conversationId != conversationId) continue;
+      if (m.isMine) continue;
+      if (m.createdAt <= since) continue;
+      n++;
+    }
+    return n;
+  }
+
+  /// 会话最后活动时间（epoch 秒，无消息返回 0），用于列表排序
+  int lastActivityAt(String conversationId) {
+    var t = 0;
+    for (final m in messages) {
+      if (m.conversationId == conversationId && m.createdAt > t) {
+        t = m.createdAt;
+      }
+    }
+    return t;
+  }
+
+  /// 角标总数：免打扰会话仍计列表未读，但不进 App 图标角标（与微信一致）
+  int get totalUnread {
+    final ids = <String>{};
+    for (final m in messages) {
+      if (!m.isMine) ids.add(m.conversationId);
+    }
+    var total = 0;
+    for (final id in ids) {
+      if (convs.isMuted(id)) continue;
+      total += unreadFor(id);
+    }
+    return total;
+  }
+
+  bool isPinned(String conversationId) => convs.isPinned(conversationId);
+
+  bool isMuted(String conversationId) => convs.isMuted(conversationId);
+
+  String draftFor(String conversationId) => convs.draftOf(conversationId);
+
+  /// 打开会话：推进已读水位 + 清该系统会话的通知，角标随之递减
+  void openConversation(String conversationId) {
+    if (conversationId.isEmpty) return;
+    clearConversationNotifications(conversationId);
+    final mark = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final newest = lastActivityAt(conversationId);
+    _syncUnreadBadge();
+    if (convs.markRead(conversationId, newest > mark ? newest : mark)) {
+      _notifySoon();
+    }
+  }
+
+  bool togglePin(String conversationId) {
+    final changed = convs.togglePinned(conversationId);
+    if (changed) _notifySoon();
+    return changed;
+  }
+
+  bool toggleMute(String conversationId) {
+    final changed = convs.toggleMuted(conversationId);
+    if (changed) {
+      _syncUnreadBadge();
+      _notifySoon();
+    }
+    return changed;
+  }
+
+  /// 输入框内容保存为草稿（会话列表据此显示「[草稿] …」）。
+  /// 草稿退出聊天页时也会写一次，那时正处在 unmount 阶段，
+  /// 所以刷新统一排到帧尾，避免「build 期间 setState」。
+  void saveDraft(String conversationId, String text) {
+    if (conversationId.isEmpty) return;
+    if (convs.setDraft(conversationId, text)) _notifySoon();
+  }
+
+  /// build / unmount 阶段（persistentCallbacks）里直接 notifyListeners 会让
+  /// 祖先组件 setState 崩掉，这些时机改用微任务推到帧尾统一刷新。
+  void _notifySoon() {
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      scheduleMicrotask(notifyListeners);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void clearDraft(String conversationId) {
+    if (conversationId.isEmpty) return;
+    if (convs.clearDraft(conversationId)) notifyListeners();
+  }
+
+  /// 把未读总数同步给系统（Windows 托盘角标 / Android 图标角标）
+  void _syncUnreadBadge() {
+    shell.syncUnreadBadge(totalUnread);
+  }
+
+  /// 解绑后角标归零
+  Future<void> _syncBadgeOnReset() async {
+    shell.syncUnreadBadge(0);
   }
 
   /// 把主窗口唤到前台（Windows）
@@ -206,6 +333,8 @@ class AnysendController extends ChangeNotifier {
     );
 
     await storage.saveSession(session!);
+    // 换账号绑定后按新账号加载本地会话偏好
+    await convs.load(session!.userId);
     await _startServices();
     notifyListeners();
   }
@@ -217,7 +346,9 @@ class AnysendController extends ChangeNotifier {
     _p2pAttempts.clear();
     _textStates.clear();
     await storage.clearSession();
+    convs.forgetAll();
     session = null;
+    unawaited(_syncBadgeOnReset());
     directory = [];
     groups = [];
     myAvatarVersion = 0;
@@ -761,16 +892,19 @@ class AnysendController extends ChangeNotifier {
     storage.saveMessages(messages);
     if (!msg.isMine) {
       lastBannerNotice = '${msg.fromDisplayName}: ${msg.text}';
-      unawaited(
-        shell.showIncomingNotification(
-          title: msg.fromDisplayName,
-          body: msg.text,
-          conversationId: msg.conversationId,
-        ),
-      );
-      // Windows：任务栏闪烁 + 托盘未读角标（前台时不打扰）。
-      if (msg.msgType == 'text' || msg.msgType == 'file_offer') {
-        shell.notifyIncomingUnread();
+      // 免打扰会话：不弹通知、不响铃、不闪任务栏，但仍计未读
+      if (!convs.isMuted(msg.conversationId)) {
+        unawaited(
+          shell.showIncomingNotification(
+            title: msg.fromDisplayName,
+            body: msg.text,
+            conversationId: msg.conversationId,
+          ),
+        );
+        // Windows：任务栏闪烁（前台时不打扰）。
+        if (msg.msgType == 'text' || msg.msgType == 'file_offer') {
+          shell.notifyIncomingUnread();
+        }
       }
       // 图片不再自动写入下载目录：只预热一份临时预览缓存，用户点保存时才落盘。
       if (msg.msgType == 'file_offer' &&
@@ -780,6 +914,7 @@ class AnysendController extends ChangeNotifier {
         unawaited(ensureCachedMedia(msg));
       }
     }
+    _syncUnreadBadge();
     notifyListeners();
   }
 
