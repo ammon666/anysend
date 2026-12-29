@@ -16,9 +16,9 @@
    ```
    如果已经用 1Panel 安装过 OpenResty，该网络默认就存在。
 3. **防火墙放行端口**：
-   - **IP 直连验证阶段**（不做域名可先只放这些）：`18080/tcp`（Hub）、`3340/tcp` 与 `3478/udp`（iroh-relay）、`8081/tcp`（ntfy）；
-   - **切域名之后**：`80/tcp`、`443/tcp`（OpenResty HTTPS/HTTP），`3340/tcp`、`3478/udp` 可继续保留给中继直连。
-   - 注意：宿主机 `8080` 被 1Panel 已有服务占用，Hub 在验证阶段映射到 `18080`。
+   - 正式形态只对外暴露 `80/tcp`、`443/tcp`（反向代理）以及 `3340/tcp`、`3478/udp`（iroh-relay 中继，P2P 兜底需要裸端口）。
+   - Hub 与 ntfy **不发布任何宿主机端口**，全部由反代按容器名转发；历史上临时用过的 `18080` / `8081` 已关闭。
+   - 若套 Cloudflare（橙云），回源走 HTTPS 即可，无需额外放行规则。
 
 ---
 
@@ -111,19 +111,19 @@ docker compose logs anysend-hub
 **第二步：确认端口能访问**（Hub 是纯 API 服务，根路径 `/` 没有页面，404 属正常，健康检查用 `/health`）：
 
 ```bash
-curl http://149.118.43.128:18080/health
+curl https://anysend-hub.664577.xyz/health
 # 预期: {"status":"ok","service":"anysend-hub"}
-curl http://149.118.43.128:18080/api/v1/info
-# 预期: public_url / relay_url / ntfy_public_url 为公网 IP 版本，ntfy_enabled=true
+curl https://anysend-hub.664577.xyz/api/v1/info
+# 预期: public_url / ntfy_public_url 是 https://anysend-hub.664577.xyz / https://anysend-ntfy.664577.xyz，ntfy_enabled=true
 ```
 
 | 服务 | 验证地址 | 预期 |
 | :--- | :--- | :--- |
-| Hub | `http://149.118.43.128:18080/health` | `{"status":"ok","service":"anysend-hub"}` |
+| Hub | `https://anysend-hub.664577.xyz/health` | `{"status":"ok","service":"anysend-hub"}` |
 | iroh-relay | `http://149.118.43.128:3340/` | 有 HTTP 响应（不是连接拒绝/超时）即说明中继在监听 |
-| ntfy | `http://149.118.43.128:8081/` | ntfy Web 页面或 JSON 响应 |
+| ntfy | `https://anysend-ntfy.664577.xyz/` | ntfy Web 页面或 JSON 响应 |
 
-> 如果 `http://149.118.43.128:8080` 返回 **502 Bad Gateway**，那是 1Panel OpenResty 在应答（8080 被它占用、上游不可达），不是 Hub；验证阶段请一律访问 `18080`。
+> 域名形态下 `18080` / `8081` 已不再监听，直连 `IP:18080` 会连接被拒，属预期结果；验证一律走域名。若反代返回 502，检查 NPM 上游是否写成了容器名 + 容器内端口（`anysend-hub:8080` / `anysend-ntfy:80`）。
 
 > **提示**：你也可以在 1Panel → **容器 → 编排 → 创建编排** 里粘贴 `docker-compose.yml` 管理，只要确保 `external: true` 的 `1panel-network` 已连接即可。
 
@@ -131,7 +131,7 @@ curl http://149.118.43.128:18080/api/v1/info
 
 ## 四、 配置 1Panel OpenResty 反向代理与 HTTPS
 
-> **IP 直连验证阶段可先跳过本节**，直接用 `http://149.118.43.128:18080`；跑通后再配域名。切到域名时需把 compose 里的 `PUBLIC_URL` / `RELAY_URL` / `NTFY_PUBLIC_URL` 改成 `https://*.example.com`，把 ntfy 的 `NTFY_BASE_URL` 改成域名并置 `NTFY_BEHIND_PROXY=true`，然后 `docker compose up -d --force-recreate`。三个容器都已在 `1panel-network` 内，OpenResty 可直接用下表的容器名反代。
+> 仓库里的 `deploy/docker-compose.yml` 已是**域名最终形态**：`PUBLIC_URL=https://anysend-hub.664577.xyz`、`NTFY_PUBLIC_URL=NTFY_BASE_URL=https://anysend-ntfy.664577.xyz`、`NTFY_BEHIND_PROXY=true`，并且 hub 与 ntfy **没有 ports 映射**。换成自己的域名时只改这几处字面值（不新增任何环境变量），再 `docker compose up -d --force-recreate`。三个容器与反代同在 `1panel-network`，可直接按下表容器名转发。
 
 在 1Panel → **网站 → 创建网站 → 反向代理**，分别创建 3 个站点并申请 SSL 证书（Let's Encrypt）：
 
@@ -189,10 +189,10 @@ curl https://hub.example.com/health
 
 v2 起没有「客户端填邀请码注册」，全流程是：**管理后台开注册 + 发邀请码 → 网页注册 → `/user` 生成绑定 Token → 客户端粘贴 Token 绑定**。
 
-1. **管理端准备**：浏览器打开 `http://149.118.43.128:18080/admin`，粘贴 `ADMIN_TOKEN` 登录；在「配置」打开「允许新用户注册」；在「邀请码」新建一个邀请码（可设使用次数与有效期）。
-2. **注册账号**：浏览器打开 `http://149.118.43.128:18080/register`，填邀请码 + 用户名（字母（区分大小写）/数字/下划线）+ 密码注册。
-3. **生成绑定 Token**：登录 `http://149.118.43.128:18080/user`（用户名 + 密码），在「添加设备」填设备名生成一个**绑定 Token**（24 小时内有效、一次性），复制 Token。
-4. **客户端绑定**：安装 `anysend-android.apk`（手机）和解压运行 `anysend-windows-x64.zip` 中的 `anysend_client.exe`（电脑），首次打开在设置页**粘贴绑定 Token** 即完成绑定。Token 内已包含服务地址，**无需再填 Hub 地址**；手机和电脑用同一账号各生成一个 Token 绑定，自动归到同一个人的多设备下。
+1. **管理端准备**：浏览器打开 `https://anysend-hub.664577.xyz/admin`，粘贴 `ADMIN_TOKEN` 登录；在「配置」打开「允许新用户注册」；在「邀请码」新建一个邀请码（可设使用次数与有效期）。
+2. **注册账号**：浏览器打开 `https://anysend-hub.664577.xyz/register`，填邀请码 + 用户名（字母（区分大小写）/数字/下划线）+ 密码注册。
+3. **生成绑定 Token**：登录 `https://anysend-hub.664577.xyz/user`（用户名 + 密码），在「添加设备」填设备名生成一个**绑定 Token**（24 小时内有效、一次性），复制 Token。
+4. **客户端绑定**：手机安装 `anysend-android-<版本>.apk`，电脑运行 `anysend-setup-<版本>.exe` 安装版（见第十一节，装安装版才能自动更新），首次打开在设置页**粘贴绑定 Token** 即完成绑定。Token 内已包含服务地址，**无需再填 Hub 地址**；手机和电脑用同一账号各生成一个 Token 绑定，自动归到同一个人的多设备下。
 5. **重新登录 / 换机恢复**：设备退出或重装后，去 `/user` 设备列表点对应设备的「**复制 Token**」，在客户端粘贴**同一个 Token**，即恢复原设备（`device_id` 不变，离线消息记录连续）。解绑设备后该 Token 才失效。
 6. **验证局域网直传**：手机和电脑连同一 Wi-Fi，几秒后右上角会显示 `局域网发现 1 台`，消息气泡角标显示 **`局域网`**，文件不经过 VPS。
 7. **验证离线发送**：把电脑端关掉（或退出），手机端发消息/发文件 → 状态显示 **`离线暂存`**，同时 `ntfy` 会收到唤醒通知；重新打开电脑端 → 自动拉取、解密并弹出记录。
@@ -244,7 +244,7 @@ curl -X POST "https://hub.example.com/api/v1/webhooks/wh_xxxxxxxxxxxx" \
 
 `anysend-hub` 内置管理页面，无需额外部署。v2 起使用**会话登录**：`ADMIN_TOKEN` 只在登录时比对一次，换取 24 小时 HttpOnly 会话 Cookie；所有管理 API 只认会话，**不再接受 Bearer ADMIN_TOKEN**。
 
-1. 浏览器打开 `http://<VPS_IP>:18080/admin`（或反代域名 `https://hub.example.com/admin`），未登录会跳转到 `/admin/login`，粘贴 `ANYSEND_ADMIN_TOKEN`（即 `.env` 里的 `ANYSEND_ADMIN_TOKEN`）登录。
+1. 浏览器打开 `https://anysend-hub.664577.xyz/admin`（通用写法 `https://<你的 Hub 域名>/admin`），未登录会跳转到 `/admin/login`，粘贴 `ANYSEND_ADMIN_TOKEN`（即 `.env` 里的 `ANYSEND_ADMIN_TOKEN`）登录。
 2. 页面顶部标签页可：
    - **概览**：用户/设备/群组/离线消息/文件占用等统计；
    - **用户**：删除用户（级联删除其设备、离线消息与文件）；
@@ -258,15 +258,15 @@ curl -X POST "https://hub.example.com/api/v1/webhooks/wh_xxxxxxxxxxxx" \
 ```bash
 # 登录并保存会话 Cookie
 curl -s -c /tmp/anysend_admin.cookie -H "Content-Type: application/json" \
-  -d "{\"token\":\"$ANYSEND_ADMIN_TOKEN\"}" http://127.0.0.1:18080/admin/login
+  -d "{\"token\":\"$ANYSEND_ADMIN_TOKEN\"}" https://anysend-hub.664577.xyz/admin/login
 # 查看统计
-curl -s -b /tmp/anysend_admin.cookie http://127.0.0.1:18080/api/v1/admin/stats
+curl -s -b /tmp/anysend_admin.cookie https://anysend-hub.664577.xyz/api/v1/admin/stats
 # 禁用设备
 curl -s -b /tmp/anysend_admin.cookie -X PATCH -H "Content-Type: application/json" \
-  -d '{"disabled": true}' http://127.0.0.1:18080/api/v1/admin/devices/<device_id>
+  -d '{"disabled": true}' https://anysend-hub.664577.xyz/api/v1/admin/devices/<device_id>
 # 清空某用户的离线消息
 curl -s -b /tmp/anysend_admin.cookie -X POST -H "Content-Type: application/json" \
-  -d '{"user_id":"<user_id>"}' http://127.0.0.1:18080/api/v1/admin/messages/delete
+  -d '{"user_id":"<user_id>"}' https://anysend-hub.664577.xyz/api/v1/admin/messages/delete
 ```
 
 **v2 升级注意**：数据库 schema 版本为 2，从 v1 旧库升级时启动检测到旧结构会**整库重建（数据清空，无迁移脚本）**。升级前务必备份 `/opt/anysend/data/hub/anysend.db`，升级后重新走一遍「邀请码注册 → 绑定 Token」流程（见第六节）。
@@ -286,3 +286,53 @@ curl -s -b /tmp/anysend_admin.cookie -X POST -H "Content-Type: application/json"
 | `73e08ae` | SQL 修复 | 修 `users` 建表缺少 `ntfy_topic` 列的问题。 |
 
 **部署与验证（2026-12-28）**：服务端 CI 与 Docker 多架构镜像全绿；VPS 已清库重建重新部署，22 项验证全部 PASS（管理页登录拦截、邀请码一次性、`ADMIN_TOKEN` 不能注册、改用户名/密码立即生效、同 Token 重绑恢复原设备、解绑后 Token 立即失效等）。
+
+---
+
+## 十一、 客户端自动更新（产物在 GitHub Releases）
+
+更新产物**只放 GitHub Releases**，VPS 不托管安装包；客户端自行检测、下载、校验、安装，Hub 侧不需要任何改动，也不新增配置项。
+
+### 1. 发布流程
+
+1. 改 `client/pubspec.yaml` 的 `version: X.Y.Z+N`，并同步 `client/lib/version.dart` 的 `kAppVersion` / `kAppBuild`（CI 会校验，不一致构建直接失败）。
+2. 打 tag：`git tag vX.Y.Z && git push origin vX.Y.Z`。
+3. `Build Windows Client` / `Build Android Client` 会自动把产物挂到该 tag 的 Release：
+   - Windows：`anysend-setup-X.Y.Z+N.exe`（免 UAC 安装版）、`anysend-windows-x64.zip`（绿色版，仅备用）、`windows-checksums.json`
+   - Android：`anysend-android-X.Y.Z+N.apk`、`android-checksums.json`
+
+### 2. 客户端读取的清单
+
+请求 `https://api.github.com/repos/ammon666/anysend/releases/latest`（仓库 Public，不需要 token），按平台挑资产：
+
+- 安卓取 `anysend-android-*.apk`，Windows 取 `anysend-setup-*.exe`；
+- 版本号来自资产名里的 `-X.Y.Z+N`，与内置版本比较，只有更新才提示；
+- 再读同 Release 的 `*-checksums.json` 做 SHA-256 校验；没有校验文件时跳过校验并照常安装。
+
+因此**没打 tag、没有 Release 时，客户端始终显示「已是最新版本」**，测试期不会误更新。
+
+### 3. 升级体验
+
+- **Windows**：发现新版 → 下载安装器到临时目录（进度 + 校验）→ 主程序退出释放文件占用 → 静默执行 `anysend-setup-*.exe /SILENT /NORESTART` → 覆盖安装后自动拉起新版本。安装位置 `%LOCALAPPDATA%\Programs\Anysend`，**全程不弹 UAC**，升级不换数据目录。
+- **Android**：发现新版 → 下载 APK 到应用外部文件目录 → FileProvider 唤起系统安装器；首次需授予「安装未知应用」权限，更新弹窗里有直达按钮。
+- **入口**：启动后静默检查（12 小时内不重复，可「跳过此版本」）；设置页 →「版本与更新」→「检查更新」手动触发。
+
+### 4. 国内网络兜底
+
+- 直连 GitHub 失败会明确提示，并提供**复制直链**（粘到浏览器 / 迅雷）和**打开发布页**两条出路；
+- 更新弹窗里的「加速前缀」可填通用 GitHub 加速代理前缀（例如 `https://ghproxy.net/`），默认留空即直连。前缀只拼在下载 URL 前面，清单 API 仍走 GitHub。
+
+### 5. 老版本迁移（重要）
+
+1.0.9 及更早的 zip 绿色版**不含自更新代码**，永远不会自己升级。做法：手动下载并运行一次 `anysend-setup-<版本>.exe`，然后在设置页重新粘贴**同一个绑定 Token**（恢复原 `device_id`，离线消息记录连续）。装过安装版之后，后续版本即可在应用内一键升级。
+
+---
+
+## 十二、 更新记录（2026-12-29：域名化 + 自动更新）
+
+| 变更 | 结果 |
+| :--- | :--- |
+| compose 域名化 | Hub / ntfy 取消 `18080` / `8081` 宿主端口映射；`PUBLIC_URL`、`NTFY_PUBLIC_URL`、`NTFY_BASE_URL` 改为 `https://anysend-hub.664577.xyz` / `https://anysend-ntfy.664577.xyz`，`NTFY_BEHIND_PROXY=true`；NPM 按容器名反代，前置 Cloudflare。 |
+| 域名整链验证 | `/health`、`/api/v1/info`、`/admin`（未登录 303）、`/register`、`/user` 均正常；ntfy `/topic/ws` 经反代返回 101；邀请码→注册→登录→签发绑定 Token（Token 内 server 已是域名）→双设备绑定全部通过。 |
+| 客户端自动更新 | 新增 `client/lib/version.dart`、`services/update_service.dart`、`widgets/update_dialog.dart`、Android `MainActivity.kt` 更新通道与 FileProvider、`installer/windows/anysend.iss`；两条 workflow 增加 Inno Setup 构建、SHA-256 清单生成与 Release 上传；版本升至 1.1.0+11。 |
+| 用户侧待办 | 用 IP 旧 Token 绑定的设备需到 `https://anysend-hub.664577.xyz/user` 重新生成绑定 Token 再重绑；安卓 ntfy App 的服务器地址改为 `https://anysend-ntfy.664577.xyz`；老 zip 版需手动装一次 setup.exe 才有自更新。 |
