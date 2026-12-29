@@ -235,7 +235,7 @@ class _UserAvatarState extends State<UserAvatar> {
           height: widget.size,
           fit: BoxFit.cover,
           gaplessPlayback: true,
-          errorBuilder: (_, __, ___) =>
+          errorBuilder: (_, _, _) =>
               GeneratedAvatar(username: widget.username, size: widget.size),
         ),
       );
