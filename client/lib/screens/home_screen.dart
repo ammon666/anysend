@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 
 import '../models/app_models.dart';
 import '../services/anysend_controller.dart';
+import '../utils/toast.dart';
 import 'chat_screen.dart';
 import 'settings_screen.dart';
 
@@ -15,10 +16,30 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
+/// 宽屏右侧内嵌会话的目标
+class _ConversationSel {
+  final String title;
+  final String conversationId;
+  final String? targetUserId;
+  final String? groupId;
+  final bool isWebhook;
+  const _ConversationSel({
+    required this.title,
+    required this.conversationId,
+    this.targetUserId,
+    this.groupId,
+    this.isWebhook = false,
+  });
+}
+
 class _HomeScreenState extends State<HomeScreen> {
   bool _pickerOpen = false;
   bool _shareWaitNotified = false;
   bool _dragging = false;
+  bool _listCollapsed = false;
+  _ConversationSel? _selected;
+
+  static const double _splitBreakpoint = 900;
 
   @override
   void initState() {
@@ -34,6 +55,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _onControllerChanged() {
+    if (mounted) setState(() {});
     _checkPendingFiles();
   }
 
@@ -47,32 +69,83 @@ class _HomeScreenState extends State<HomeScreen> {
     if (c.session == null) {
       // 未绑定账号：丢弃本次分享并提示
       c.takePendingExternalFiles();
+      c.takePendingExternalMode();
       c.takePendingExternalText();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请先完成账号绑定，再使用「分享到 Anysend」')),
-      );
+      showAnysendToast(context, '请先完成账号绑定，再使用「分享到 Anysend」');
       return;
     }
     // 等待联系人目录加载完成，避免分享唤起时选择列表为空
     if (c.loading || !c.directoryLoaded) {
       if (!_shareWaitNotified) {
         _shareWaitNotified = true;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('正在加载联系人目录，加载完成后会自动弹出发送窗口…'),
-          ),
-        );
+        showAnysendToast(context, '正在加载联系人目录，加载完成后会自动弹出发送窗口…');
       }
       return;
     }
     _shareWaitNotified = false;
     _pickerOpen = true;
     final files = c.takePendingExternalFiles();
+    final mode = c.takePendingExternalMode();
     final text = c.takePendingExternalText();
     try {
-      await _showSendTargetDialog(filePaths: files, text: text);
+      if (mode == 'self') {
+        // 右键「发送给自己」：不弹联系人窗，直接投递到自己账号下的其它设备
+        await _sendToSelf(filePaths: files, text: text);
+      } else {
+        await _showSendTargetDialog(filePaths: files, text: text);
+      }
     } finally {
       _pickerOpen = false;
+    }
+  }
+
+  /// 自己账号下的其它设备（用于「发送给自己」与快捷入口展示）
+  List<DeviceInfo> _otherSelfDevices() {
+    final c = widget.controller;
+    final s = c.session;
+    if (s == null) return const [];
+    final selfUser =
+        c.directory.where((u) => u.userId == s.userId).firstOrNull;
+    if (selfUser == null) return const [];
+    return selfUser.devices.where((d) => d.deviceId != s.deviceId).toList();
+  }
+
+  Future<void> _sendToSelf({
+    required List<String> filePaths,
+    String? text,
+  }) async {
+    final c = widget.controller;
+    final s = c.session;
+    if (s == null) return;
+    final others = _otherSelfDevices();
+    if (others.isEmpty) {
+      showAnysendToast(
+        context,
+        '当前账号只有这一台设备：请先在另一台设备用绑定 Token 登录同一账号',
+      );
+      return;
+    }
+    final report = await _sendShared(
+      conversationId: s.userId,
+      filePaths: filePaths,
+      text: text,
+      targetUserId: s.userId,
+    );
+    if (!mounted) return;
+    _showShareResult(
+      report,
+      filePaths.isEmpty
+          ? '已发送给自己的 ${others.length} 台设备'
+          : '${filePaths.length} 个文件已发送给自己的 ${others.length} 台设备',
+    );
+    if (report.sent > 0) {
+      setState(() {
+        _selected = _ConversationSel(
+          title: '我的其他设备',
+          conversationId: s.userId,
+          targetUserId: s.userId,
+        );
+      });
     }
   }
 
@@ -83,6 +156,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final c = widget.controller;
     final hasText = text != null && text.trim().isNotEmpty;
     final names = filePaths.map((e) => p.basename(e)).join('、');
+    final selfDevices = _otherSelfDevices();
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -107,7 +181,7 @@ class _HomeScreenState extends State<HomeScreen> {
               const Text('选择接收联系人或群聊：'),
               const SizedBox(height: 8),
               ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 280),
+                constraints: const BoxConstraints(maxHeight: 300),
                 child: (c.groups.isEmpty && c.directory.isEmpty)
                     ? const Padding(
                         padding: EdgeInsets.all(12),
@@ -116,6 +190,21 @@ class _HomeScreenState extends State<HomeScreen> {
                     : ListView(
                         shrinkWrap: true,
                         children: [
+                          if (selfDevices.isNotEmpty)
+                            ListTile(
+                              leading: const Icon(Icons.devices_rounded),
+                              title: Text('自己的其它设备 (${selfDevices.length})'),
+                              subtitle: Text(selfDevices
+                                  .map((d) => d.deviceName)
+                                  .join('、')),
+                              onTap: () async {
+                                Navigator.pop(ctx);
+                                await _sendToSelf(
+                                  filePaths: filePaths,
+                                  text: text,
+                                );
+                              },
+                            ),
                           ...c.groups.map(
                             (g) => ListTile(
                               leading: const Icon(Icons.groups_rounded),
@@ -223,7 +312,7 @@ class _HomeScreenState extends State<HomeScreen> {
         : (report.sent > 0
             ? '部分发送失败：${report.errors.join('；')}'
             : '发送失败：${report.errors.join('；')}');
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    showAnysendToast(context, msg);
   }
 
   Future<void> _showCreateGroupDialog() async {
@@ -298,9 +387,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         if (ctx.mounted) Navigator.pop(ctx);
                       } catch (e) {
                         if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('建群失败: `$e')),
-                          );
+                          showAnysendToast(context, '建群失败: `$e');
                         }
                         setState(() => creating = false);
                       }
@@ -326,6 +413,20 @@ class _HomeScreenState extends State<HomeScreen> {
     String? groupId,
     bool isWebhook = false,
   }) {
+    final wide = MediaQuery.sizeOf(context).width >= _splitBreakpoint;
+    if (wide) {
+      // 飞书式：右栏内嵌会话，左栏联系人保持可见
+      setState(() {
+        _selected = _ConversationSel(
+          title: title,
+          conversationId: conversationId,
+          targetUserId: targetUserId,
+          groupId: groupId,
+          isWebhook: isWebhook,
+        );
+      });
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ChatScreen(
@@ -345,20 +446,78 @@ class _HomeScreenState extends State<HomeScreen> {
     final c = widget.controller;
     final s = c.session!;
     final cs = Theme.of(context).colorScheme;
-    final webhookCount = c.messagesFor('webhook').length;
+    final wide = MediaQuery.sizeOf(context).width >= _splitBreakpoint;
+    final sel = _selected;
+
+    final listPane = _buildListPane(context, c, s);
+    final chatPane = sel == null
+        ? _buildPlaceholder(cs)
+        : ChatScreen(
+            key: ValueKey('${sel.conversationId}:${sel.groupId ?? ''}'),
+            controller: c,
+            title: sel.title,
+            conversationId: sel.conversationId,
+            targetUserId: sel.targetUserId,
+            groupId: sel.groupId,
+            isWebhook: sel.isWebhook,
+          );
+
+    Widget body;
+    if (wide) {
+      body = Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!_listCollapsed) ...[
+            SizedBox(width: MediaQuery.sizeOf(context).width >= 1280 ? 360 : 300, child: listPane),
+            const VerticalDivider(width: 1),
+          ],
+          Expanded(child: chatPane),
+        ],
+      );
+    } else {
+      body = listPane;
+    }
 
     return Scaffold(
       appBar: AppBar(
-        // 设备在线状态常驻左上角
-        leading: Tooltip(
-          message: c.wsConnected ? '在线：Hub 连接正常' : '离线：正在重连 Hub',
-          child: Icon(
-            c.wsConnected ? Icons.wifi_rounded : Icons.wifi_off_rounded,
-            color: c.wsConnected ? Colors.green : cs.error,
+        leadingWidth: 72,
+        leading: Padding(
+          padding: const EdgeInsets.only(left: 14),
+          child: Tooltip(
+            message: c.wsConnected ? '在线：Hub 连接正常' : '离线：正在重连 Hub',
+            child: Icon(
+              c.wsConnected ? Icons.wifi_rounded : Icons.wifi_off_rounded,
+              color: c.wsConnected ? Colors.green : cs.error,
+            ),
           ),
         ),
-        title: Text(s.displayName),
+        title: Row(
+          children: [
+            if (wide && sel != null)
+              IconButton(
+                icon: Icon(
+                  _listCollapsed
+                      ? Icons.view_sidebar_rounded
+                      : Icons.view_sidebar_outlined,
+                ),
+                tooltip: _listCollapsed ? '展开联系人列表' : '收起联系人列表',
+                onPressed: () => setState(() => _listCollapsed = !_listCollapsed),
+              ),
+            Flexible(
+              child: Text(
+                wide && sel != null ? sel.title : s.displayName,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
         actions: [
+          if (wide)
+            IconButton(
+              tooltip: '新建群聊',
+              icon: const Icon(Icons.group_add_outlined),
+              onPressed: _showCreateGroupDialog,
+            ),
           IconButton(
             tooltip: '刷新与同步离线消息',
             icon: const Icon(Icons.refresh_rounded),
@@ -380,264 +539,329 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _showCreateGroupDialog,
-        icon: const Icon(Icons.group_add_outlined),
-        label: const Text('新建群聊'),
-      ),
-      body: DropTarget(
-        enable: ModalRoute.of(context)?.isCurrent ?? true,
-        onDragEntered: (_) => setState(() => _dragging = true),
-        onDragExited: (_) => setState(() => _dragging = false),
-        onDragDone: (details) {
-          setState(() => _dragging = false);
-          final paths = details.files
-              .map((f) => f.path)
-              .where((p) => p.isNotEmpty)
-              .toList();
-          if (paths.isNotEmpty) widget.controller.enqueueExternalFiles(paths);
-        },
-        child: Stack(
-          children: [
-            RefreshIndicator(
-              onRefresh: () async {
-                await c.refreshDirectory();
-                await c.syncPendingMessages();
+      floatingActionButton: wide
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: _showCreateGroupDialog,
+              icon: const Icon(Icons.group_add_outlined),
+              label: const Text('新建群聊'),
+            ),
+      body: Column(
+        children: [
+          Expanded(
+            child: DropTarget(
+              enable: ModalRoute.of(context)?.isCurrent ?? true,
+              onDragEntered: (_) => setState(() => _dragging = true),
+              onDragExited: (_) => setState(() => _dragging = false),
+              onDragDone: (details) {
+                setState(() => _dragging = false);
+                final paths = details.files
+                    .map((f) => f.path)
+                    .where((x) => x.isNotEmpty)
+                    .toList();
+                if (paths.isNotEmpty) {
+                  widget.controller.enqueueExternalFiles(paths);
+                }
               },
-              child: ListView(
-                padding: const EdgeInsets.only(bottom: 96),
+              child: Stack(
                 children: [
-                  // Webhook 通知收件箱
-                  ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: cs.tertiaryContainer,
-                      child: Icon(
-                        Icons.webhook_rounded,
-                        color: cs.onTertiaryContainer,
-                      ),
-                    ),
-                    title: const Text('Webhook 通知收件箱'),
-                    subtitle: Text(
-                      webhookCount == 0 ? '暂无外部告警或通知' : '共 $webhookCount 条记录',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => _openChat(
-                      title: 'Webhook 通知',
-                      conversationId: 'webhook',
-                      isWebhook: true,
-                    ),
-                  ),
-                  const Divider(height: 1),
-
-                  // 群聊列表
-                  if (c.groups.isNotEmpty) ...[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
-                      child: Text(
-                        '群聊 (${c.groups.length})',
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(color: cs.onSurfaceVariant),
-                      ),
-                    ),
-                    ...c.groups.map((g) {
-                      final lastMsg = c.messagesFor(g.groupId).lastOrNull;
-                      return ListTile(
-                        leading: CircleAvatar(
-                          backgroundColor: cs.secondaryContainer,
-                          child: Icon(
-                            Icons.groups_rounded,
-                            color: cs.onSecondaryContainer,
-                          ),
-                        ),
-                        title: Text(g.name),
-                        subtitle: Text(
-                          lastMsg != null
-                              ? '${lastMsg.fromDisplayName}: ${lastMsg.text}'
-                              : '${g.memberUserIds.length} 名成员',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _openChat(
-                          title: g.name,
-                          conversationId: g.groupId,
-                          groupId: g.groupId,
-                        ),
-                      );
-                    }),
-                    const Divider(height: 1),
-                  ],
-
-                  // 用户与设备列表
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
-                    child: Text(
-                      '联系人与我的其他设备 (${c.directory.length})',
-                      style: Theme.of(context).textTheme.labelMedium
-                          ?.copyWith(color: cs.onSurfaceVariant),
-                    ),
-                  ),
-                  if (c.directory.isEmpty &&
-                      (c.loadingDirectory || c.directoryError != null))
-                    Padding(
-                      padding: const EdgeInsets.all(32),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (c.loadingDirectory)
-                            const Padding(
-                              padding: EdgeInsets.only(bottom: 12),
-                              child: SizedBox(
-                                width: 26,
-                                height: 26,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 2.5),
-                              ),
-                            ),
-                          Text(
-                            c.directoryError ?? '正在加载联系人…',
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(color: cs.onSurfaceVariant),
-                          ),
-                          TextButton(
-                            onPressed: c.refreshDirectory,
-                            child: const Text('重试'),
-                          ),
-                        ],
-                      ),
-                    )
-                  else if (c.directory.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(32),
-                      child: Center(child: Text('暂无联系人，下拉刷新')),
-                    ),
-                  ...c.directory.map((DirectoryUser u) {
-                    final hasLan = c.hasFreshLanPeerForUser(u.userId);
-                    final isSelf = u.userId == s.userId;
-                    final statusText = hasLan
-                        ? '局域网直连'
-                        : u.online
-                        ? '在线'
-                        : '离线(支持离线发)';
-                    final statusColor = hasLan
-                        ? Colors.teal
-                        : u.online
-                        ? Colors.green
-                        : Colors.grey;
-                    final lastMsg = c.messagesFor(u.userId).lastOrNull;
-
-                    return ListTile(
-                      leading: Stack(
-                        children: [
-                          CircleAvatar(
-                            child: Text(
-                              u.displayName.isNotEmpty
-                                  ? u.displayName.characters.first
-                                  : '?',
-                            ),
-                          ),
-                          Positioned(
-                            right: 0,
-                            bottom: 0,
-                            child: Container(
-                              width: 12,
-                              height: 12,
-                              decoration: BoxDecoration(
-                                color: statusColor,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Theme.of(context)
-                                      .scaffoldBackgroundColor,
-                                  width: 2,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      title: Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              isSelf
-                                  ? '${u.displayName} (我的多设备)'
-                                  : u.displayName,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Container(
+                  body,
+                  if (_dragging)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: Container(
+                          color: cs.primary.withValues(alpha: 0.12),
+                          alignment: Alignment.center,
+                          child: Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
+                              horizontal: 20,
+                              vertical: 12,
                             ),
                             decoration: BoxDecoration(
-                              color: statusColor.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(6),
+                              color: cs.surface,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: cs.primary, width: 2),
                             ),
                             child: Text(
-                              statusText,
+                              '松开鼠标，发送到 Anysend',
                               style: TextStyle(
-                                fontSize: 10,
-                                color: statusColor,
+                                color: cs.primary,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
                           ),
-                        ],
+                        ),
                       ),
-                      subtitle: Text(
-                        lastMsg != null
-                            ? lastMsg.text
-                            : '${u.devices.length} 台设备 · @${u.username}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => _openChat(
-                        title: isSelf ? '我的其他设备' : u.displayName,
-                        conversationId: u.userId,
-                        targetUserId: u.userId,
-                      ),
-                    );
-                  }),
+                    ),
                 ],
               ),
             ),
-            if (_dragging)
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: Container(
-                    color: cs.primary.withValues(alpha: 0.12),
-                    alignment: Alignment.center,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlaceholder(Color cs) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.forum_outlined, size: 44, color: cs.onSurfaceVariant),
+          const SizedBox(height: 12),
+          Text(
+            '从左侧选择联系人或群聊开始收发',
+            style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildListPane(BuildContext context, AnysendController c, ClientSession s) {
+    final cs = Theme.of(context).colorScheme;
+    final webhookCount = c.messagesFor('webhook').length;
+    final selId = _selected?.conversationId;
+
+    return RefreshIndicator(
+      onRefresh: () async {
+        await c.refreshDirectory();
+        await c.syncPendingMessages();
+      },
+      child: ListView(
+        padding: const EdgeInsets.only(bottom: 96),
+        children: [
+          // Webhook 通知收件箱
+          ListTile(
+            selected: selId == 'webhook',
+            selectedTileColor: cs.primaryContainer.withValues(alpha: 0.35),
+            leading: CircleAvatar(
+              backgroundColor: cs.tertiaryContainer,
+              child: Icon(
+                Icons.webhook_rounded,
+                color: cs.onTertiaryContainer,
+              ),
+            ),
+            title: const Text('Webhook 通知收件箱'),
+            subtitle: Text(
+              webhookCount == 0 ? '暂无外部告警或通知' : '共 $webhookCount 条记录',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _openChat(
+              title: 'Webhook 通知',
+              conversationId: 'webhook',
+              isWebhook: true,
+            ),
+          ),
+          const Divider(height: 1),
+
+          // 群聊列表
+          if (c.groups.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+              child: Text(
+                '群聊 (${c.groups.length})',
+                style: Theme.of(context).textTheme.labelMedium
+                    ?.copyWith(color: cs.onSurfaceVariant),
+              ),
+            ),
+            ...c.groups.map((g) {
+              final lastMsg = c.messagesFor(g.groupId).lastOrNull;
+              return ListTile(
+                selected: selId == g.groupId,
+                selectedTileColor: cs.primaryContainer.withValues(alpha: 0.35),
+                leading: CircleAvatar(
+                  backgroundColor: cs.secondaryContainer,
+                  child: Icon(
+                    Icons.groups_rounded,
+                    color: cs.onSecondaryContainer,
+                  ),
+                ),
+                title: Text(g.name),
+                subtitle: Text(
+                  lastMsg != null
+                      ? '${lastMsg.fromDisplayName}: ${lastMsg.text}'
+                      : '${g.memberUserIds.length} 名成员',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _openChat(
+                  title: g.name,
+                  conversationId: g.groupId,
+                  groupId: g.groupId,
+                ),
+              );
+            }),
+            const Divider(height: 1),
+          ],
+
+          // 自己其它设备（发送给自己）
+          if (_otherSelfDevices().isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+              child: Text(
+                '我的设备',
+                style: Theme.of(context).textTheme.labelMedium
+                    ?.copyWith(color: cs.onSurfaceVariant),
+              ),
+            ),
+            ..._otherSelfDevices().map(
+              (d) => ListTile(
+                dense: true,
+                leading: Icon(
+                  d.platform.contains('win')
+                      ? Icons.desktop_windows_rounded
+                      : d.platform.contains('android')
+                      ? Icons.android_rounded
+                      : Icons.devices_other_rounded,
+                ),
+                title: Text(d.deviceName),
+                subtitle: Text(d.deviceId == c.session?.deviceId ? '当前设备' : '发送给自己'),
+                trailing: d.deviceId == c.session?.deviceId
+                    ? const Icon(Icons.check_circle_outline, size: 18)
+                    : const Icon(Icons.send_rounded, size: 18),
+                onTap: d.deviceId == c.session?.deviceId
+                    ? null
+                    : () => _openChat(
+                        title: '我的其他设备',
+                        conversationId: c.session!.userId,
+                        targetUserId: c.session!.userId,
+                      ),
+              ),
+            ),
+            const Divider(height: 1),
+          ],
+
+          // 用户与设备列表
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+            child: Text(
+              '联系人 (${c.directory.length})',
+              style: Theme.of(context).textTheme.labelMedium
+                  ?.copyWith(color: cs.onSurfaceVariant),
+            ),
+          ),
+          if (c.directory.isEmpty &&
+              (c.loadingDirectory || c.directoryError != null))
+            Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (c.loadingDirectory)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 12),
+                      child: SizedBox(
+                        width: 26,
+                        height: 26,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      ),
+                    ),
+                  Text(
+                    c.directoryError ?? '正在加载联系人…',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: cs.onSurfaceVariant),
+                  ),
+                  TextButton(
+                    onPressed: c.refreshDirectory,
+                    child: const Text('重试'),
+                  ),
+                ],
+              ),
+            )
+          else if (c.directory.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(32),
+              child: Center(child: Text('暂无联系人，下拉刷新')),
+            ),
+          ...c.directory.map((DirectoryUser u) {
+            final hasLan = c.hasFreshLanPeerForUser(u.userId);
+            final isSelf = u.userId == s.userId;
+            final statusText = hasLan
+                ? '局域网直连'
+                : u.online
+                ? '在线'
+                : '离线(支持离线发)';
+            final statusColor =
+                hasLan ? Colors.teal : u.online ? Colors.green : Colors.grey;
+            final lastMsg = c.messagesFor(u.userId).lastOrNull;
+
+            return ListTile(
+              selected: selId == u.userId,
+              selectedTileColor: cs.primaryContainer.withValues(alpha: 0.35),
+              leading: Stack(
+                children: [
+                  CircleAvatar(
+                    child: Text(
+                      u.displayName.isNotEmpty
+                          ? u.displayName.characters.first
+                          : '?',
+                    ),
+                  ),
+                  Positioned(
+                    right: 0,
+                    bottom: 0,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 12,
-                      ),
+                      width: 12,
+                      height: 12,
                       decoration: BoxDecoration(
-                        color: cs.surface,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: cs.primary, width: 2),
-                      ),
-                      child: Text(
-                        '松开鼠标，发送到 Anysend',
-                        style: TextStyle(
-                          color: cs.primary,
-                          fontWeight: FontWeight.w600,
+                        color: statusColor,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Theme.of(context).scaffoldBackgroundColor,
+                          width: 2,
                         ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ),
-          ],
-        ),
+              title: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      isSelf ? '${u.displayName} (我的多设备)' : u.displayName,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: statusColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      statusText,
+                      style: TextStyle(fontSize: 10, color: statusColor),
+                    ),
+                  ),
+                ],
+              ),
+              subtitle: Text(
+                lastMsg != null
+                    ? lastMsg.text
+                    : '${u.devices.length} 台设备 · @${u.username}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _openChat(
+                title: isSelf ? '我的其他设备' : u.displayName,
+                conversationId: u.userId,
+                targetUserId: u.userId,
+              ),
+            );
+          }),
+        ],
       ),
     );
   }
 }
-
-
 
 /// 分享发送结果汇总
 class _ShareSendReport {

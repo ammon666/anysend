@@ -2,23 +2,39 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 
-/// Windows 右键菜单（"使用 Anysend 发送" & "发送到 -> Anysend"）与单实例文件转发 IPC
+/// Windows 集成：右键菜单（二级子菜单「发送给自己 / 发送给…」）、「发送到」子菜单，
+/// 以及单实例文件转发 IPC（把外部分享的第二实例参数转交给已运行实例）。
 class WindowsIntegrationService {
   static const int ipcPort = 53319;
-  static const String _regKey = r'HKCU\Software\Classes\*\shell\Anysend';
-  static const String _regCmdKey = r'HKCU\Software\Classes\*\shell\Anysend\command';
+
+  /// 命令行模式标记（右键子菜单与「发送到」快捷方式都用它区分行为）
+  static const String argSelf = '--send-self';
+  static const String argPick = '--send-pick';
+
+  /// 经典右键菜单二级子菜单：父项不带 command，子项各带 command
+  static const String _regParent = r'HKCU\Software\Classes\*\shell\Anysend';
+  static const String _regSelf = r'HKCU\Software\Classes\*\shell\Anysend\SendSelf';
+  static const String _regSelfCmd = r'HKCU\Software\Classes\*\shell\Anysend\SendSelf\command';
+  static const String _regPick = r'HKCU\Software\Classes\*\shell\Anysend\SendPick';
+  static const String _regPickCmd = r'HKCU\Software\Classes\*\shell\Anysend\SendPick\command';
+
+  /// 旧版单层菜单遗留
+  static const String _regLegacyCmd = r'HKCU\Software\Classes\*\shell\Anysend\command';
 
   HttpServer? _ipcServer;
 
-  /// 若已有实例在运行，将文件路径转发过去并返回 true
-  static Future<bool> forwardFilesToRunningInstance(List<String> paths) async {
+  /// 若已有实例在运行，把文件路径与发送模式转发过去并返回 true
+  static Future<bool> forwardFilesToRunningInstance(
+    List<String> paths, {
+    String mode = 'pick',
+  }) async {
     if (!Platform.isWindows || paths.isEmpty) return false;
     try {
       final resp = await http
           .post(
             Uri.parse('http://127.0.0.1:$ipcPort/ipc/send-files'),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'paths': paths}),
+            body: jsonEncode({'paths': paths, 'mode': mode}),
           )
           .timeout(const Duration(milliseconds: 800));
       return resp.statusCode == 200;
@@ -27,8 +43,9 @@ class WindowsIntegrationService {
     }
   }
 
+  /// 回调：文件路径列表 + 发送模式（self = 直接发给自己其它设备）
   Future<void> startIpcServer(
-    void Function(List<String> paths) onFilesReceived,
+    void Function(List<String> paths, String mode) onFilesReceived,
   ) async {
     if (!Platform.isWindows) return;
     await stop();
@@ -43,8 +60,9 @@ class WindowsIntegrationService {
                 .map((e) => e.toString())
                 .where((p) => File(p).existsSync())
                 .toList();
+            final mode = (j['mode'] as String?) ?? 'pick';
             if (paths.isNotEmpty) {
-              onFilesReceived(paths);
+              onFilesReceived(paths, mode);
             }
             req.response.statusCode = HttpStatus.ok;
             req.response.write('{"ok":true}');
@@ -57,7 +75,7 @@ class WindowsIntegrationService {
         await req.response.close();
       });
     } catch (_) {
-      // 端口已被占用时忽略
+      // 端口被占用时忽略
     }
   }
 
@@ -68,59 +86,57 @@ class WindowsIntegrationService {
 
   static Future<bool> isRegistered() async {
     if (!Platform.isWindows) return false;
-    final res = await Process.run('reg', ['query', _regKey]);
+    final res = await Process.run('reg', ['query', _regSelfCmd]);
     return res.exitCode == 0;
   }
 
-  /// 注册 Windows 右键菜单（无需管理员权限，写入当前用户 HKCU 与 SendTo 目录）
+  static Future<void> _reg(List<String> args) async {
+    await Process.run('reg', args);
+  }
+
+  /// 注册右键菜单（当前用户 HKCU + SendTo 目录，无需管理员权限）
   static Future<void> registerContextMenu() async {
     if (!Platform.isWindows) return;
     final exe = Platform.resolvedExecutable;
+    final icon = '"$exe",0';
 
-    // 1. 注册 HKCU 文件右键菜单: "使用 Anysend 发送"
-    await Process.run('reg', [
-      'add',
-      _regKey,
-      '/ve',
-      '/t',
-      'REG_SZ',
-      '/d',
-      '使用 Anysend 发送',
-      '/f',
-    ]);
-    await Process.run('reg', [
-      'add',
-      _regKey,
-      '/v',
-      'Icon',
-      '/t',
-      'REG_SZ',
-      '/d',
-      '"$exe",0',
-      '/f',
-    ]);
-    await Process.run('reg', [
-      'add',
-      _regCmdKey,
-      '/ve',
-      '/t',
-      'REG_SZ',
-      '/d',
-      '"$exe" "%1"',
-      '/f',
-    ]);
+    // 1) 父项只有标签与图标、没有 command -> 资源管理器渲染为二级子菜单
+    await _reg(['add', _regParent, '/ve', '/t', 'REG_SZ', '/d', '发送到 Anysend', '/f']);
+    await _reg(['add', _regParent, '/v', 'Icon', '/t', 'REG_SZ', '/d', icon, '/f']);
+    // 清掉旧的单层命令，避免父项变成可直接点击的叶子项
+    await _reg(['delete', _regLegacyCmd, '/f']);
 
-    // 2. 创建 "发送到 -> Anysend.lnk" 快捷方式
+    // 2) 子项：发送给自己（不弹选择框）
+    await _reg(['add', _regSelf, '/ve', '/t', 'REG_SZ', '/d', '发送给自己', '/f']);
+    await _reg(['add', _regSelf, '/v', 'Icon', '/t', 'REG_SZ', '/d', icon, '/f']);
+    await _reg(['add', _regSelfCmd, '/ve', '/t', 'REG_SZ', '/d', '"$exe" $argSelf "%1"', '/f']);
+
+    // 3) 子项：发送给…（弹联系人选择窗）
+    await _reg(['add', _regPick, '/ve', '/t', 'REG_SZ', '/d', '发送给…', '/f']);
+    await _reg(['add', _regPick, '/v', 'Icon', '/t', 'REG_SZ', '/d', icon, '/f']);
+    await _reg(['add', _regPickCmd, '/ve', '/t', 'REG_SZ', '/d', '"$exe" $argPick "%1"', '/f']);
+
+    // 4) 「发送到」目录同样做成二级：SendTo\Anysend\ 下放两个快捷方式
     final escapedExe = exe.replaceAll("'", "''");
-    final psScript = '''
-\$ws = New-Object -ComObject WScript.Shell
-\$sendTo = [Environment]::GetFolderPath('SendTo')
-\$lnk = Join-Path \$sendTo 'Anysend.lnk'
-\$sc = \$ws.CreateShortcut(\$lnk)
-\$sc.TargetPath = '$escapedExe'
-\$sc.IconLocation = '$escapedExe,0'
-\$sc.Save()
+    const psTemplate = r'''
+$ws = New-Object -ComObject WScript.Shell
+$sendTo = [Environment]::GetFolderPath('SendTo')
+$dir = Join-Path $sendTo 'Anysend'
+if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+$old = Join-Path $sendTo 'Anysend.lnk'
+if (Test-Path $old) { Remove-Item $old -Force }
+function New-Lnk([string]$name, [string]$target, [string]$arg) {
+  $lnk = Join-Path $dir ($name + '.lnk')
+  $sc = $ws.CreateShortcut($lnk)
+  $sc.TargetPath = $target
+  $sc.Arguments = $arg
+  $sc.IconLocation = $target + ',0'
+  $sc.Save()
+}
+New-Lnk '发送给自己' '__EXE__' '--send-self'
+New-Lnk '发送给…' '__EXE__' '--send-pick'
 ''';
+    final psScript = psTemplate.replaceAll('__EXE__', escapedExe);
     await Process.run(
       'powershell',
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
@@ -129,11 +145,13 @@ class WindowsIntegrationService {
 
   static Future<void> unregisterContextMenu() async {
     if (!Platform.isWindows) return;
-    await Process.run('reg', ['delete', _regKey, '/f']);
+    await _reg(['delete', _regParent, '/f']);
     const psScript = r'''
 $sendTo = [Environment]::GetFolderPath('SendTo')
-$lnk = Join-Path $sendTo 'Anysend.lnk'
-if (Test-Path $lnk) { Remove-Item $lnk -Force }
+$dir = Join-Path $sendTo 'Anysend'
+if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+$old = Join-Path $sendTo 'Anysend.lnk'
+if (Test-Path $old) { Remove-Item $old -Force }
 ''';
     await Process.run(
       'powershell',

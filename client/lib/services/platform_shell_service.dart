@@ -71,6 +71,15 @@ _findWindowW = _user32.lookupFunction<
   int Function(ffi.Pointer<ffi_alloc.Utf16>, ffi.Pointer<ffi_alloc.Utf16>)
 >('FindWindowW');
 
+final bool Function(ffi.Pointer<ffi.Void>) _isWindow = _user32.lookupFunction<
+  ffi.Bool Function(ffi.Pointer<ffi.Void>),
+  bool Function(ffi.Pointer<ffi.Void>)
+>('IsWindow');
+
+/// Flutter Windows 运行器的窗口类名 / 初始标题（闪烁提醒按此定位句柄）
+const String _flutterWindowClass = 'FLUTTER_RUNNER_WIN32_WINDOW';
+const String _runnerWindowTitle = 'anysend_client';
+
 class PlatformShellService with tray.TrayListener, wm.WindowListener {
   PlatformShellService._();
   static final PlatformShellService instance = PlatformShellService._();
@@ -89,6 +98,9 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   /// 外部文本（如浏览器分享网址）进来时的回调，由 controller 接管入队发送。
   void Function(String text)? onIncomingText;
 
+  /// 托盘「退出」时先执行（断开 WS、清理通知），带超时保护。
+  Future<void> Function()? onBeforeQuit;
+
   bool _initialized = false;
   bool _quitting = false;
   bool _trayReady = false;
@@ -101,6 +113,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   bool androidKeepAlive = false;
 
   StreamSubscription<List<SharedMediaFile>>? _shareSub;
+  final List<LocalNotification> _openNotifications = [];
   final FlutterLocalNotificationsPlugin _localNotifications =
       FlutterLocalNotificationsPlugin();
 
@@ -245,14 +258,40 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     unawaited(_updateTrayBadge());
   }
 
+  int _hwndCache = 0;
+
+  /// 找主窗口句柄：先按窗口类名（不依赖标题，最稳），再按标题候选兜底。
   int _findMainWindow() {
-    final name = 'Anysend'.toNativeUtf16();
-    final cls = ffi.Pointer<ffi_alloc.Utf16>.fromAddress(0);
-    try {
-      return _findWindowW(cls, name);
-    } finally {
-      ffi_alloc.malloc.free(name);
+    if (_hwndCache != 0 &&
+        _isWindow(ffi.Pointer<ffi.Void>.fromAddress(_hwndCache))) {
+      return _hwndCache;
     }
+    _hwndCache = 0;
+    final nullPtr = ffi.Pointer<ffi_alloc.Utf16>.fromAddress(0);
+    final candidates = <List<String?>>[
+      [_flutterWindowClass, null],
+      [null, 'Anysend'],
+      [null, _runnerWindowTitle],
+      [null, 'anysend'],
+    ];
+    for (final pair in candidates) {
+      final clsPtr = pair[0] == null
+          ? nullPtr
+          : pair[0]!.toNativeUtf16();
+      final namePtr = pair[1] == null ? nullPtr : pair[1]!.toNativeUtf16();
+      int hwnd = 0;
+      try {
+        hwnd = _findWindowW(clsPtr, namePtr);
+      } finally {
+        if (pair[0] != null) ffi_alloc.malloc.free(clsPtr);
+        if (pair[1] != null) ffi_alloc.malloc.free(namePtr);
+      }
+      if (hwnd != 0) {
+        _hwndCache = hwnd;
+        return hwnd;
+      }
+    }
+    return 0;
   }
 
   void _flashTaskbar() {
@@ -345,8 +384,60 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     } catch (_) {}
   }
 
+  /// 把窗口从托盘/最小化状态唤到前台并抢焦点（外部分享到达时用）
+  Future<void> raiseForIncomingShare() async {
+    if (!_isDesktopWindows) return;
+    try {
+      if (await wm.windowManager.isMinimized()) {
+        await wm.windowManager.restore();
+      }
+      if (!await wm.windowManager.isVisible()) {
+        await wm.windowManager.show();
+      }
+      await wm.windowManager.setFocusable(true);
+      await wm.windowManager.focus();
+    } catch (_) {
+      try {
+        await wm.windowManager.show();
+      } catch (_) {}
+    }
+    // 仍未获得焦点时闪一下任务栏，避免用户没注意到窗口已弹出
+    if (!await _focusedNow()) _flashTaskbar();
+  }
+
+  Future<bool> _focusedNow() async {
+    try {
+      return await wm.windowManager.isFocused();
+    } catch (_) {
+      return _isWindowFocused;
+    }
+  }
+
+  /// 关闭所有仍挂在系统里的通知（Windows Toast / Android 通知栏）
+  Future<void> cancelAllNotifications() async {
+    if (_isAndroid && _androidNotificationsReady) {
+      try {
+        await _localNotifications.cancelAll();
+      } catch (_) {}
+    }
+    for (final n in List<LocalNotification>.from(_openNotifications)) {
+      try {
+        await n.close();
+      } catch (_) {}
+    }
+    _openNotifications.clear();
+  }
+
   Future<void> quitApp() async {
+    if (_quitting) return;
     _quitting = true;
+    // 先断 WS / 清通知，再销毁托盘与窗口，最后结束进程
+    try {
+      await onBeforeQuit?.call().timeout(const Duration(milliseconds: 900));
+    } catch (_) {}
+    try {
+      await cancelAllNotifications();
+    } catch (_) {}
     try {
       if (_trayReady) await tray.trayManager.destroy();
     } catch (_) {}
@@ -546,6 +637,11 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
       if (!desktopToastEnabled) return;
       try {
         final n = LocalNotification(title: title, body: body);
+        _openNotifications.add(n);
+        if (_openNotifications.length > 12) {
+          _openNotifications.removeAt(0);
+        }
+        n.onClicked = () => _openNotifications.remove(n);
         await n.show();
       } catch (_) {}
       return;

@@ -50,11 +50,18 @@ class AnysendController extends ChangeNotifier {
   List<WebhookEndpoint> webhooks = [];
   final List<String> pendingExternalFiles = [];
   String pendingExternalText = '';
+
+  /// 外部分享的发送模式：self = 直接发给自己账号下的其它设备，pick = 弹选择框
+  String pendingExternalMode = 'pick';
   String? lastBannerNotice;
 
-  Future<void> init({List<String> initialFilePaths = const []}) async {
+  Future<void> init({
+    List<String> initialFilePaths = const [],
+    String initialSendMode = 'pick',
+  }) async {
     if (initialFilePaths.isNotEmpty) {
       pendingExternalFiles.addAll(initialFilePaths);
+      pendingExternalMode = initialSendMode;
     }
     session = await storage.loadSession();
     messages = await storage.loadMessages();
@@ -74,8 +81,8 @@ class AnysendController extends ChangeNotifier {
     notifyListeners();
 
     if (Platform.isWindows) {
-      await winIpc.startIpcServer((paths) {
-        enqueueExternalFiles(paths);
+      await winIpc.startIpcServer((paths, mode) {
+        enqueueExternalFiles(paths, mode: mode);
       });
     }
 
@@ -92,17 +99,36 @@ class AnysendController extends ChangeNotifier {
     }
   }
 
-  void enqueueExternalFiles(List<String> paths) {
+  void enqueueExternalFiles(List<String> paths, {String mode = 'pick'}) {
     final valid = paths.where((p) => File(p).existsSync()).toList();
     if (valid.isEmpty) return;
+    final wasEmpty = pendingExternalFiles.isEmpty;
+    if (wasEmpty) pendingExternalMode = mode;
+    if (mode == 'self') pendingExternalMode = 'self';
     pendingExternalFiles.addAll(valid);
     notifyListeners();
+    // 右键「发送到 Anysend」时窗口常在托盘或后台：主动唤到前台，
+    // 否则用户要手动切回软件才看得到发送窗口。
+    unawaited(raiseForIncomingShare());
+  }
+
+  /// 把主窗口唤到前台（Windows）
+  Future<void> raiseForIncomingShare() async {
+    try {
+      await shell.raiseForIncomingShare();
+    } catch (_) {}
   }
 
   List<String> takePendingExternalFiles() {
     final copy = List<String>.from(pendingExternalFiles);
     pendingExternalFiles.clear();
     return copy;
+  }
+
+  String takePendingExternalMode() {
+    final m = pendingExternalMode;
+    pendingExternalMode = 'pick';
+    return m;
   }
 
   void enqueueExternalText(String text) {
@@ -604,12 +630,12 @@ class AnysendController extends ChangeNotifier {
       if (msg.msgType == 'text' || msg.msgType == 'file_offer') {
         shell.notifyIncomingUnread();
       }
-      // Windows：图片/文件自动下载到本地下载目录。
+      // 图片不再自动写入下载目录：只预热一份临时预览缓存，用户点保存时才落盘。
       if (msg.msgType == 'file_offer' &&
           msg.fileOffer != null &&
           !kIsWeb &&
-          Platform.isWindows) {
-        unawaited(_autoDownloadIncomingFile(msg));
+          isImageName(msg.fileOffer!.fileName)) {
+        unawaited(ensureCachedMedia(msg));
       }
     }
     notifyListeners();
@@ -990,28 +1016,53 @@ class AnysendController extends ChangeNotifier {
     return savePath;
   }
 
-  /// Windows 端收到的图片/文件自动下载（去重，失败静默，保留手动下载入口）。
-  final Set<String> _autoDownloadInFlight = {};
+  static const List<String> _imageExts = [
+    'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic',
+  ];
 
-  Future<void> _autoDownloadIncomingFile(ChatMessage msg) async {
+  bool isImageName(String name) {
+    final dot = name.lastIndexOf('.');
+    if (dot <= 0) return false;
+    return _imageExts.contains(name.substring(dot + 1).toLowerCase());
+  }
+
+  /// 预览缓存：只解密到应用临时目录（不落用户下载目录），同一 blobId 只取一次。
+  final Map<String, String> _previewCache = {};
+  final Set<String> _previewInFlight = {};
+
+  Future<String?> ensureCachedMedia(ChatMessage msg) async {
+    final s = session;
     final offer = msg.fileOffer;
-    if (offer == null ||
-        offer.blobId == null ||
-        (offer.localPath != null && offer.localPath!.isNotEmpty)) {
-      return;
+    if (s == null || offer == null) return null;
+    final blobId = offer.blobId;
+    final fileKey = offer.fileKeyBase64;
+    if (blobId == null || blobId.isEmpty || fileKey == null) return null;
+
+    final local = offer.localPath;
+    if (local != null && local.isNotEmpty && File(local).existsSync()) {
+      return local;
     }
-    if (!_autoDownloadInFlight.add(msg.msgId)) return;
+    final cached = _previewCache[blobId];
+    if (cached != null && File(cached).existsSync()) return cached;
+    if (!_previewInFlight.add(blobId)) return cached;
     try {
-      final current = messages.firstWhere(
-        (m) => m.msgId == msg.msgId,
-        orElse: () => msg,
-      );
-      final path = await downloadAndDecryptOfflineFile(current);
-      debugPrint('auto downloaded ${offer.fileName} -> $path');
+      final enc = await api.downloadEncryptedBlob(s, blobId);
+      final plain = await crypto.decryptFileBytes(enc, fileKey);
+      final tmp = await getTemporaryDirectory();
+      final dir = Directory(p.join(tmp.path, 'anysend_preview'));
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      final safe = p
+          .basename(offer.fileName)
+          .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      final target = File(p.join(dir.path, '${blobId}_$safe'));
+      await target.writeAsBytes(plain, flush: true);
+      _previewCache[blobId] = target.path;
+      return target.path;
     } catch (e) {
-      debugPrint('auto download failed for ${msg.msgId}: $e');
+      debugPrint('preview cache failed: $e');
+      return null;
     } finally {
-      _autoDownloadInFlight.remove(msg.msgId);
+      _previewInFlight.remove(blobId);
     }
   }
   List<DeviceInfo> _resolveTargetDevices({

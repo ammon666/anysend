@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/anysend_controller.dart';
+import '../utils/toast.dart';
 import '../services/platform_shell_service.dart';
 import '../services/windows_integration_service.dart';
 
@@ -32,9 +33,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _copy(String text, String label) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已复制 $label')),
-    );
+    showAnysendToast(context, '已复制 $label');
   }
 
   @override
@@ -283,6 +282,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(height: 16),
             OutlinedButton.icon(
               onPressed: () async {
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('确认解绑这台设备？'),
+                    content: Text(
+                      '解绑后「${s.deviceName}」将立即下线，'
+                      '本地保存的会话与消息会被清除，'
+                      '需要重新在网页端生成绑定 Token 才能再次使用。',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('取消'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('确认解绑'),
+                      ),
+                    ],
+                  ),
+                );
+                if (ok != true) return;
                 await c.logout();
                 if (context.mounted) {
                   Navigator.of(context).popUntil((r) => r.isFirst);

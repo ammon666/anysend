@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 
 import '../models/app_models.dart';
 import '../services/anysend_controller.dart';
+import '../utils/toast.dart';
 
 class ChatScreen extends StatefulWidget {
   final AnysendController controller;
@@ -195,6 +196,88 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  /// 图片气泡：点击放大预览，右键 / 长按弹出「保存 / 取消」，点保存才写盘。
+  Widget _buildImageTile(ChatMessage m, FileOffer offer, String path) {
+    return GestureDetector(
+      onTap: () => _openImageViewer(context, path),
+      onLongPress: () => _showImageActions(m, offer, path),
+      onSecondaryTapDown: (_) => _showImageActions(m, offer, path),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.file(
+          File(path),
+          width: 200,
+          height: 140,
+          cacheWidth: 200,
+          fit: BoxFit.cover,
+          errorBuilder: (context, error, stack) =>
+              _buildThumbFallback(Icons.broken_image_outlined),
+        ),
+      ),
+    );
+  }
+
+  /// 还没缓存到本地的图片：后台解密到临时目录，成功即显示缩略图。
+  Widget _buildImagePending(ChatMessage m, FileOffer offer) {
+    return FutureBuilder<String?>(
+      future: widget.controller.ensureCachedMedia(m),
+      builder: (ctx, snap) {
+        if (snap.connectionState != ConnectionState.done) {
+          return Container(
+            width: 200,
+            height: 140,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Colors.black12,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: const SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2.2),
+            ),
+          );
+        }
+        final path = snap.data;
+        if (path == null || path.isEmpty) {
+          return _buildThumbFallback(Icons.image_outlined);
+        }
+        return _buildImageTile(m, offer, path);
+      },
+    );
+  }
+
+  /// 保存确认菜单：取消不做任何事，确认后才写入相册 / 下载目录。
+  Future<void> _showImageActions(
+    ChatMessage m,
+    FileOffer offer,
+    String path,
+  ) async {
+    final saveLabel =
+        Platform.isWindows ? '保存到「下载 \\ Anysend」' : '保存到相册';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('图片'),
+        content: Text('${offer.fileName}\n要保存这张图片吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.download_rounded, size: 18),
+            label: Text(saveLabel),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await _saveImageToGallery(m, offer, path);
+    }
+  }
+
   /// 视频首帧缩略图（带缓存，失败时降级为图标）。
   Future<Uint8List?> _videoThumb(String path) async {
     if (_thumbCache.containsKey(path)) return _thumbCache[path];
@@ -227,27 +310,21 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Widget _buildPreview(BuildContext context, FileOffer offer) {
+  Widget _buildPreview(BuildContext context, ChatMessage m, FileOffer offer) {
+    if (_isImageName(offer.fileName)) {
+      // 收到的图片直接显示缩略预览：未落盘时只解密到临时目录，不写用户目录
+      final local = offer.localPath;
+      if (local != null && local.isNotEmpty && File(local).existsSync()) {
+        return _buildImageTile(m, offer, local);
+      }
+      if (offer.blobId != null && offer.fileKeyBase64 != null) {
+        return _buildImagePending(m, offer);
+      }
+      return _buildThumbFallback(Icons.image_outlined);
+    }
     final localPath = offer.localPath;
     if (localPath == null || localPath.isEmpty) {
       return const SizedBox.shrink();
-    }
-    if (_isImageName(offer.fileName)) {
-      return GestureDetector(
-        onTap: () => _openImageViewer(context, localPath),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: Image.file(
-            File(localPath),
-            width: 200,
-            height: 140,
-            cacheWidth: 200,
-            fit: BoxFit.cover,
-            errorBuilder: (context, error, stack) =>
-                _buildThumbFallback(Icons.broken_image_outlined),
-          ),
-        ),
-      );
     }
     if (_isVideoName(offer.fileName)) {
       return GestureDetector(
@@ -863,29 +940,21 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  /// 长按图片：Android/iOS 保存到系统相册，Windows 复制到 下载\Anysend。
+  /// 保存图片（仅在用户点「保存」后调用）：
+  /// Android 写入系统相册，桌面端复制到 下载/Anysend。
   Future<void> _saveImageToGallery(
-    BuildContext context,
+    ChatMessage m,
     FileOffer offer,
+    String? cachedPath,
   ) async {
-    final messenger = ScaffoldMessenger.of(context);
     try {
-      var path = offer.localPath;
+      var path = cachedPath;
       if (path == null || path.isEmpty || !File(path).existsSync()) {
-        // 图片还没下载到本地：先按消息从 Hub 拉取并解密
-        final c = widget.controller;
-        final msg = offer.blobId == null
-            ? null
-            : c.messages
-                .where((m) => m.fileOffer?.blobId == offer.blobId)
-                .firstOrNull;
-        if (msg == null) {
-          messenger.showSnackBar(
-            const SnackBar(content: Text('无法定位原始消息，保存失败')),
-          );
-          return;
-        }
-        path = await c.downloadAndDecryptOfflineFile(msg);
+        path = offer.localPath;
+      }
+      if (path == null || path.isEmpty || !File(path).existsSync()) {
+        // 只有确认保存后才完整下载并解密
+        path = await widget.controller.downloadAndDecryptOfflineFile(m);
       }
       if (Platform.isWindows) {
         final base = (await getDownloadsDirectory())?.path ??
@@ -899,34 +968,27 @@ class _ChatScreenState extends State<ChatScreen> {
         if (p.canonicalize(target) != p.canonicalize(path)) {
           await File(path).copy(target);
         }
-        messenger.showSnackBar(SnackBar(content: Text('已保存到 ${dir.path}')));
+        if (mounted) showAnysendToast(context, '已保存到 ${dir.path}');
       } else {
         await Gal.putImage(path, album: 'Anysend');
-        messenger.showSnackBar(
-          const SnackBar(content: Text('已保存到系统相册（Anysend 相册）')),
-        );
+        if (mounted) showAnysendToast(context, '已保存到系统相册（Anysend）');
       }
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('保存失败: `$e')));
+      if (mounted) showAnysendToast(context, '保存失败: `$e');
     }
   }
 
   Widget _buildFileCard(BuildContext context, ChatMessage m, Color textColor) {
     final offer = m.fileOffer!;
     final downloaded = offer.localPath != null && offer.localPath!.isNotEmpty;
-    final hasPreview =
-        downloaded &&
-        (_isImageName(offer.fileName) || _isVideoName(offer.fileName));
-    return GestureDetector(
-      // 长按图片：保存到系统相册（未下载时先自动下载再保存）
-      onLongPress: _isImageName(offer.fileName)
-          ? () => _saveImageToGallery(context, offer)
-          : null,
-      child: Column(
+    final isImage = _isImageName(offer.fileName);
+    final hasPreview = (isImage && (downloaded || offer.blobId != null)) ||
+        (downloaded && _isVideoName(offer.fileName));
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (hasPreview) ...[
-          _buildPreview(context, offer),
+          _buildPreview(context, m, offer),
           const SizedBox(height: 6),
         ],
         Row(
@@ -987,18 +1049,17 @@ class _ChatScreenState extends State<ChatScreen> {
               try {
                 final path = await widget.controller
                     .downloadAndDecryptOfflineFile(m);
-                messenger.showSnackBar(
-                  SnackBar(content: Text('文件已解密保存至: `$path')),
-                );
+                messenger.clearSnackBars();
+                showAnysendToast(context, '文件已解密保存至: `$path');
               } catch (e) {
-                messenger.showSnackBar(SnackBar(content: Text('下载失败: `$e')));
+                messenger.clearSnackBars();
+                showAnysendToast(context, '下载失败: `$e');
               }
             },
             icon: const Icon(Icons.download_rounded, size: 16),
             label: const Text('下载并解密'),
           ),
       ],
-      ),
     );
   }
 }
