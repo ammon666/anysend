@@ -52,6 +52,8 @@ class _ChatScreenState extends State<ChatScreen> {
     super.initState();
     _scrollCtrl.addListener(_onScrollChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+    // 打开会话 = 已读，撤掉通知栏里这个会话残留的通知
+    widget.controller.clearConversationNotifications(widget.conversationId);
   }
 
   void _onScrollChanged() {

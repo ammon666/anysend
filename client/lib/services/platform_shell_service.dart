@@ -1,4 +1,5 @@
 // ignore_for_file: deprecated_member_use
+// ignore_for_file: unnecessary_override
 import 'dart:async';
 import 'dart:ffi' as ffi;
 import 'dart:io';
@@ -114,6 +115,8 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
 
   StreamSubscription<List<SharedMediaFile>>? _shareSub;
   final List<LocalNotification> _openNotifications = [];
+  /// 会话 -> 该会话已弹出的 Android 通知 id（查看后按 id 精确清除）
+  final Map<String, List<int>> _androidNotifyIds = {};
   final FlutterLocalNotificationsPlugin _localNotifications =
       FlutterLocalNotificationsPlugin();
 
@@ -227,17 +230,33 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
 
   int unreadCount = 0;
   bool _isWindowFocused = false;
+  /// App 是否在前台（前台时不再弹系统通知，回前台时清空旧通知）
+  bool appForeground = true;
   bool _badgeActive = false;
 
   @override
   void onWindowFocus() {
     _isWindowFocused = true;
     _clearUnread();
+    // 窗口回到前台，说明用户已经看到消息，桌面 Toast 一并撤掉
+    unawaited(cancelAllNotifications());
   }
 
   @override
   void onWindowBlur() {
     _isWindowFocused = false;
+  }
+
+  /// 由 App 生命周期回调调用：回到前台即视为用户已读，清掉通知栏消息
+  void handleAppResume() {
+    appForeground = true;
+    // 用户已经手动打开 App，通知栏里的历史消息一律清掉
+    unawaited(cancelAllNotifications());
+  }
+
+  /// App 退到后台：允许继续弹系统通知
+  void handleAppPause() {
+    appForeground = false;
   }
 
   /// 收到新消息时调用：窗口不在前台则任务栏闪烁并叠加托盘未读角标。
@@ -419,12 +438,35 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
         await _localNotifications.cancelAll();
       } catch (_) {}
     }
+    _androidNotifyIds.clear();
     for (final n in List<LocalNotification>.from(_openNotifications)) {
       try {
         await n.close();
       } catch (_) {}
     }
     _openNotifications.clear();
+  }
+
+  /// 只清除某个会话的系统通知（打开该会话 / 在该会话里收到新消息时用）
+  Future<void> cancelConversationNotifications(String conversationId) async {
+    final ids = _androidNotifyIds.remove(conversationId);
+    if (_isAndroid && _androidNotificationsReady && ids != null) {
+      for (final id in ids) {
+        try {
+          await _localNotifications.cancel(id);
+        } catch (_) {}
+      }
+    }
+    for (final n in List<LocalNotification>.from(_openNotifications)) {
+      final matched = conversationId.isEmpty ||
+          n.title == conversationId ||
+          (n.title ?? '').contains(conversationId);
+      if (!matched) continue;
+      try {
+        await n.close();
+      } catch (_) {}
+      _openNotifications.remove(n);
+    }
   }
 
   Future<void> quitApp() async {
@@ -630,10 +672,13 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   Future<void> showIncomingNotification({
     required String title,
     required String body,
+    String conversationId = '',
   }) async {
     if (body.isEmpty) return;
+    // 正在 App 里看消息，不需要再往通知栏塞一条
+    if (_isAndroid && appForeground) return;
     if (_isDesktopWindows) {
-      if (!desktopToastEnabled) return;
+      if (!desktopToastEnabled || _isWindowFocused) return;
       try {
         final n = LocalNotification(title: title, body: body);
         _openNotifications.add(n);
@@ -648,8 +693,9 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     if (_isAndroid) {
       if (!_androidNotificationsReady) return;
       try {
+        final int nid = _notifyId++;
         await _localNotifications.show(
-          id: _notifyId++,
+          id: nid,
           title: title,
           body: body,
           notificationDetails: const NotificationDetails(
@@ -662,6 +708,11 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
             ),
           ),
         );
+        if (conversationId.isNotEmpty) {
+          _androidNotifyIds
+              .putIfAbsent(conversationId, () => <int>[])
+              .add(nid);
+        }
       } catch (_) {}
     }
   }

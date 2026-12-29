@@ -112,6 +112,12 @@ class AnysendController extends ChangeNotifier {
     unawaited(raiseForIncomingShare());
   }
 
+  /// 进入某个会话 = 已读，清掉该会话残留的系统通知
+  void clearConversationNotifications(String conversationId) {
+    if (conversationId.isEmpty) return;
+    unawaited(shell.cancelConversationNotifications(conversationId));
+  }
+
   /// 把主窗口唤到前台（Windows）
   Future<void> raiseForIncomingShare() async {
     try {
@@ -624,6 +630,7 @@ class AnysendController extends ChangeNotifier {
         shell.showIncomingNotification(
           title: msg.fromDisplayName,
           body: msg.text,
+          conversationId: msg.conversationId,
         ),
       );
       // Windows：任务栏闪烁 + 托盘未读角标（前台时不打扰）。

@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 
 import '../models/app_models.dart';
 import '../services/anysend_controller.dart';
+import '../services/platform_shell_service.dart';
 import '../utils/toast.dart';
 import 'chat_screen.dart';
 import 'settings_screen.dart';
@@ -32,7 +33,8 @@ class _ConversationSel {
   });
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen>
+    with WidgetsBindingObserver {
   bool _pickerOpen = false;
   bool _shareWaitNotified = false;
   bool _dragging = false;
@@ -46,10 +48,29 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     widget.controller.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkPendingFiles());
+    WidgetsBinding.instance.addObserver(this);
+    // 打开 App（含从桌面图标进入）= 历史通知不再需要，直接清空
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state == null || state == AppLifecycleState.resumed) {
+      PlatformShellService.instance.handleAppResume();
+    } else {
+      PlatformShellService.instance.handleAppPause();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      PlatformShellService.instance.handleAppResume();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      PlatformShellService.instance.handleAppPause();
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_onControllerChanged);
     super.dispose();
   }
