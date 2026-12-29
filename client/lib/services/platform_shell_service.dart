@@ -169,14 +169,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
       tray.trayManager.addListener(this);
       await tray.trayManager.setIcon('assets/tray_icon.ico');
       await tray.trayManager.setToolTip('Anysend');
-      await tray.trayManager.setContextMenu(
-        tray.Menu(
-          items: [
-            tray.MenuItem(key: 'show', label: '显示主窗口'),
-            tray.MenuItem(key: 'exit', label: '退出 Anysend'),
-          ],
-        ),
-      );
+      await _syncTrayMenu();
       _trayReady = true;
     } catch (e) {
       debugPrint('tray init failed: $e');
@@ -220,6 +213,11 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
       await _upgradeAutoStartValue();
     } catch (_) {}
 
+    // 开机自启状态读完后再刷新一次托盘菜单文案
+    try {
+      await _syncTrayMenu();
+    } catch (_) {}
+
     if (startSilent && !_trayReady) {
       // 托盘不可用时不能把窗口藏起来，否则用户再也找不到入口
       startSilent = false;
@@ -240,9 +238,40 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     } catch (_) {}
   }
 
+  /// 托盘右键菜单（含开机自启开关的当前状态文案）
+  Future<void> _syncTrayMenu() async {
+    await tray.trayManager.setContextMenu(
+      tray.Menu(
+        items: [
+          tray.MenuItem(key: 'show', label: '打开主窗口'),
+          tray.MenuItem(
+            key: 'autostart',
+            label: autoStartEnabled ? '开机自启：已开启' : '开机自启：已关闭',
+          ),
+          tray.MenuItem(key: 'exit', label: '退出 Anysend'),
+        ],
+      ),
+    );
+  }
+
   @override
   void onTrayIconMouseDown() {
     showMainWindow();
+  }
+
+  @override
+  void onTrayIconRightMouseDown() {
+    // tray_manager 0.8+ 只在 Linux 自动弹右键菜单；Windows 必须显式 popUpContextMenu，
+    // 否则右键永远没有菜单（1.1.7 及之前「找不到退出入口」的根因）。
+    // 弹出前刷新一次菜单文案，保证自启开关显示当前状态。
+    unawaited(() async {
+      try {
+        await _syncTrayMenu();
+      } catch (_) {}
+      try {
+        await tray.trayManager.popUpContextMenu();
+      } catch (_) {}
+    }());
   }
 
   @override
@@ -250,6 +279,14 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     switch (menuItem.key) {
       case 'show':
         showMainWindow();
+        break;
+      case 'autostart':
+        unawaited(() async {
+          try {
+            await setAutoStartEnabled(!autoStartEnabled);
+            await _syncTrayMenu();
+          } catch (_) {}
+        }());
         break;
       case 'exit':
         quitApp();

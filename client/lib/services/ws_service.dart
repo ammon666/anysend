@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
+
 import 'package:web_socket_channel/web_socket_channel.dart';
+
 import '../models/app_models.dart';
 
 class WsService {
@@ -10,6 +13,7 @@ class WsService {
   Timer? _reconnectTimer;
   bool _disposed = false;
   bool connected = false;
+  int _reconnectAttempt = 0;
   DateTime _lastPongAt = DateTime.now();
 
   void Function(Map<String, dynamic> event)? onEvent;
@@ -43,8 +47,10 @@ class WsService {
           if (raw is String) {
             try {
               final data = jsonDecode(raw) as Map<String, dynamic>;
-              // 收到服务端任何回包都刷新活性时间（pong/welcome/事件）
+              // 收到服务端任何回包都刷新活性时间（pong/welcome/事件），
+              // 连接确认存活：重置退避，下次断线从 4s 重新开始
               _lastPongAt = DateTime.now();
+              _reconnectAttempt = 0;
               onEvent?.call(data);
             } catch (_) {}
           }
@@ -75,7 +81,12 @@ class WsService {
     _cleanupSocket();
     if (_disposed) return;
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 4), () {
+    // 指数退避 + 随机抖动：4s 起步，每次翻倍封顶 30s，±20% 抖动打散重连风暴
+    _reconnectAttempt = (_reconnectAttempt + 1).clamp(1, 6);
+    final baseMs = (4000 * (1 << (_reconnectAttempt - 1))).clamp(4000, 30000);
+    final jitter = (baseMs * (Random().nextDouble() * 0.4 - 0.2)).round();
+    final delayMs = (baseMs + jitter).clamp(4000, 30000);
+    _reconnectTimer = Timer(Duration(milliseconds: delayMs), () {
       _openSocket(session);
     });
   }

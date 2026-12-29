@@ -1064,7 +1064,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final statusLabel = switch (m.status) {
       'sending' => '发送中…',
       'queued_offline' => '已暂存离线',
-      'failed' => '发送失败',
+      'failed' => '发送失败，点按重发',
       'sent' => '已送达',
       _ => null,
     };
@@ -1144,11 +1144,28 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                   if (statusLabel != null) ...[
                     const SizedBox(height: 2),
-                    Text(
-                      statusLabel,
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: cs.onSurfaceVariant,
+                    GestureDetector(
+                      // R2：失败的消息点状态行直接重发（文本）
+                      onTap: (m.isMine && m.status == 'failed')
+                          ? () async {
+                              try {
+                                await widget.controller
+                                    .resendFailedMessage(m.msgId);
+                              } catch (_) {
+                                if (context.mounted) {
+                                  showAnysendToast(context, '重发失败，请稍后再试');
+                                }
+                              }
+                            }
+                          : null,
+                      child: Text(
+                        statusLabel,
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: (m.isMine && m.status == 'failed')
+                              ? Theme.of(context).colorScheme.error
+                              : cs.onSurfaceVariant,
+                        ),
                       ),
                     ),
                   ],

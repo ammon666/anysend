@@ -1026,6 +1026,47 @@ class AnysendController extends ChangeNotifier {
       ),
     );
 
+    _startTextDelivery(
+      msgId: msgId,
+      text: trimmed,
+      createdAt: now,
+      targetUserId: targetUserId,
+      groupId: groupId,
+    );
+  }
+
+  /// R2：重发失败的文本消息。复用原 msgId，重新加密投递；文件消息待流式化改造后支持。
+  Future<void> resendFailedMessage(String msgId) async {
+    final s = session;
+    if (s == null) return;
+    final m = messages.where((x) => x.msgId == msgId).firstOrNull;
+    if (m == null || !m.isMine || m.msgType != 'text' || m.status != 'failed') {
+      return;
+    }
+    final cid = m.conversationId;
+    final isGroup = groups.any((g) => g.groupId == cid);
+    _updateMessageStatus(msgId, status: 'sending');
+    await _startTextDelivery(
+      msgId: msgId,
+      text: m.text,
+      createdAt: m.createdAt,
+      targetUserId: isGroup ? null : cid,
+      groupId: isGroup ? cid : null,
+    );
+  }
+
+  /// 文本消息投递主流程（新消息与重发共用）：解析目标设备 → LAN/P2P/Hub 三级投递。
+  Future<void> _startTextDelivery({
+    required String msgId,
+    required String text,
+    required int createdAt,
+    String? targetUserId,
+    String? groupId,
+  }) async {
+    final s = session;
+    if (s == null) return;
+    final trimmed = text.trim();
+
     final targetDevices = _resolveTargetDevices(
       targetUserId: targetUserId,
       groupId: groupId,
@@ -1061,7 +1102,7 @@ class AnysendController extends ChangeNotifier {
           'wrapped_key': enc.wrappedKey,
           'nonce': enc.nonce,
           'ciphertext': enc.ciphertext,
-          'created_at': now,
+          'created_at': createdAt,
         };
 
         // 1. 优先尝试局域网直连
