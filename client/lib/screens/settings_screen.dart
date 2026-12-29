@@ -1,10 +1,15 @@
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../services/anysend_controller.dart';
+import '../services/avatar_service.dart';
 import '../utils/toast.dart';
+import '../widgets/user_avatar.dart';
 import '../services/platform_shell_service.dart';
 import '../services/update_service.dart';
 import '../services/windows_integration_service.dart';
@@ -35,6 +40,166 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) setState(() => _winContextRegistered = ok);
   }
 
+  bool _avatarBusy = false;
+
+  /// 选图：Android/iOS 用 image_picker（相册 + 拍照），桌面用 file_picker
+  Future<Uint8List?> _pickAvatarBytes() async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      final source = await showModalBottomSheet<ImageSource>(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: const Text('从相册选择'),
+                onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_camera_outlined),
+                title: const Text('拍照'),
+                onTap: () => Navigator.pop(ctx, ImageSource.camera),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (source == null || !mounted) return null;
+      final file = await ImagePicker().pickImage(
+        source: source,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 92,
+      );
+      if (file == null) return null;
+      return file.readAsBytes();
+    }
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.image,
+      allowMultiple: false,
+      withData: true,
+    );
+    final files = result?.files;
+    if (files == null || files.isEmpty) return null;
+    final picked = files.first;
+    if (picked.bytes != null && picked.bytes!.isNotEmpty) return picked.bytes;
+    final path = picked.path;
+    if (path == null || path.isEmpty) return null;
+    return File(path).readAsBytes();
+  }
+
+  Future<void> _uploadAvatar() async {
+    if (_avatarBusy) return;
+    setState(() => _avatarBusy = true);
+    try {
+      final raw = await _pickAvatarBytes();
+      if (raw == null) return;
+      final png = await AvatarImage.prepare(raw);
+      if (!mounted) return;
+      await widget.controller.uploadAvatar(png);
+      if (mounted) showAnysendToast(context, '头像已更新，所有设备同步');
+    } on AvatarImageException catch (e) {
+      if (mounted) showAnysendToast(context, e.message);
+    } catch (e) {
+      if (mounted) showAnysendToast(context, '头像上传失败：$e');
+    } finally {
+      if (mounted) setState(() => _avatarBusy = false);
+    }
+  }
+
+  Future<void> _removeAvatar() async {
+    if (_avatarBusy) return;
+    setState(() => _avatarBusy = true);
+    try {
+      await widget.controller.removeOwnAvatar();
+      if (mounted) showAnysendToast(context, '已恢复默认生成头像');
+    } catch (e) {
+      if (mounted) showAnysendToast(context, '移除失败：$e');
+    } finally {
+      if (mounted) setState(() => _avatarBusy = false);
+    }
+  }
+
+  Widget _buildAvatarCard(BuildContext context, AnysendController c) {
+    final cs = Theme.of(context).colorScheme;
+    final s = c.session!;
+    final hasCustom = c.myAvatarVersion > 0;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('头像', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                UserAvatar(
+                  userId: s.userId,
+                  username: s.username,
+                  avatarVersion: c.myAvatarVersion,
+                  baseUrl: s.serverUrl,
+                  size: 56,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('@${s.username}',
+                          style: const TextStyle(fontSize: 14)),
+                      const SizedBox(height: 2),
+                      Text(
+                        hasCustom
+                            ? '自定义头像（版本 v${c.myAvatarVersion}）'
+                            : '未设置：按用户名自动生成',
+                        style: TextStyle(
+                            fontSize: 12, color: cs.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_avatarBusy)
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: _avatarBusy ? null : _uploadAvatar,
+                  icon: const Icon(Icons.swap_horiz, size: 18),
+                  label: Text(hasCustom ? '更换头像' : '上传头像'),
+                ),
+                if (hasCustom)
+                  OutlinedButton.icon(
+                    onPressed: _avatarBusy ? null : _removeAvatar,
+                    icon: const Icon(Icons.replay, size: 18),
+                    label: const Text('移除，回默认'),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '正方形居中裁剪 · 最长边 256px · 输出 PNG · 上限 2MB
+'
+              '一个账号一个头像，所有设备共享；对端只在版本变化时才重新下载。',
+              style: TextStyle(
+                  fontSize: 11.5, color: cs.onSurfaceVariant, height: 1.5),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _copy(String text, String label) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
@@ -54,6 +219,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         body: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            _buildAvatarCard(context, c),
+            const SizedBox(height: 12),
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),

@@ -15,6 +15,7 @@ import 'p2p_service.dart';
 import 'platform_shell_service.dart';
 import 'storage_service.dart';
 import 'update_service.dart';
+import '../widgets/user_avatar.dart';
 import 'windows_integration_service.dart';
 import 'ws_service.dart';
 
@@ -48,6 +49,9 @@ class AnysendController extends ChangeNotifier {
   Timer? _dirRetryTimer;
   bool wsConnected = false;
   List<DirectoryUser> directory = [];
+
+  /// 自己账号的头像版本（0 = 默认生成头像），从目录响应按 userId 匹配得到
+  int myAvatarVersion = 0;
   List<GroupInfo> groups = [];
   List<ChatMessage> messages = [];
   final Set<String> _msgIds = {};
@@ -67,6 +71,7 @@ class AnysendController extends ChangeNotifier {
       pendingExternalFiles.addAll(initialFilePaths);
       pendingExternalMode = initialSendMode;
     }
+    AvatarCache.persist = storage;
     session = await storage.loadSession();
     messages = await storage.loadMessages();
     _msgIds
@@ -211,6 +216,8 @@ class AnysendController extends ChangeNotifier {
     session = null;
     directory = [];
     groups = [];
+    myAvatarVersion = 0;
+    AvatarCache.clearAll();
     unawaited(storage.clearDirectoryCache());
     webhooks = [];
     wsConnected = false;
@@ -238,6 +245,14 @@ class AnysendController extends ChangeNotifier {
           mode: TransportMode.onlineHub,
           shouldAck: true,
         );
+      } else if (ev == 'profile') {
+        // 头像版本变更：自己的先本地生效（立刻重绘），再刷一次目录同步他人
+        final uid = event['user_id'] as String?;
+        final version = (event['avatar_version'] as num?)?.toInt() ?? 0;
+        if (uid != null && uid == session?.userId) {
+          applySelfAvatar(version);
+        }
+        refreshDirectory();
       } else if (ev == 'presence') {
         refreshDirectory();
       } else if (ev == 'welcome') {
@@ -477,6 +492,7 @@ class AnysendController extends ChangeNotifier {
     try {
       directory = await api.fetchDirectory(s);
       groups = await api.fetchGroups(s);
+      _syncSelfAvatar();
       directoryLoaded = true;
       directoryError = null;
       unawaited(storage.saveDirectoryCache(directory, groups));
@@ -487,6 +503,80 @@ class AnysendController extends ChangeNotifier {
       notifyListeners();
     }
     _scheduleDirectoryRetry();
+  }
+
+  void _syncSelfAvatar() {
+    final meId = session?.userId;
+    if (meId == null) return;
+    for (final u in directory) {
+      if (u.userId == meId) {
+        myAvatarVersion = u.avatarVersion;
+        return;
+      }
+    }
+  }
+
+  /// 上传 / 移除头像后本地立即生效（URL 含版本号，新版本会自动重新拉一次）
+  void applySelfAvatar(int version) {
+    final safe = version < 0 ? 0 : version;
+    final meId = session?.userId;
+    myAvatarVersion = safe;
+    directory = directory
+        .map((DirectoryUser u) => u.userId == meId
+            ? DirectoryUser(
+                userId: u.userId,
+                username: u.username,
+                displayName: u.displayName,
+                role: u.role,
+                online: u.online,
+                avatarVersion: safe,
+                devices: u.devices,
+              )
+            : u)
+        .toList();
+    unawaited(storage.saveDirectoryCache(directory, groups));
+    notifyListeners();
+  }
+
+  /// 发消息终端显示名：目录优先（用户名），没有就用消息自带的名字
+  String displayNameFor(String userId, String fallback) {
+    if (userId.isNotEmpty && userId == session?.userId) {
+      return session!.displayName;
+    }
+    for (final u in directory) {
+      if (u.userId == userId) return u.username;
+    }
+    return fallback.isNotEmpty ? fallback : userId;
+  }
+
+  /// 头像版本：自己的走本地最新值，他人从目录缓存取，查不到按 0（默认生成）
+  int avatarVersionFor(String userId) {
+    if (userId.isNotEmpty && userId == session?.userId) return myAvatarVersion;
+    for (final u in directory) {
+      if (u.userId == userId) return u.avatarVersion;
+    }
+    return 0;
+  }
+
+  /// 头像静态读取所用的服务地址
+  String? get avatarBaseUrl => session?.serverUrl;
+
+  /// 上传自定义头像（png 已由 AvatarImage 裁成正方形 256px）
+  Future<void> uploadAvatar(Uint8List png) async {
+    final s = session;
+    if (s == null) throw Exception('请先绑定设备');
+    final res = await api.putAvatar(s, png);
+    applySelfAvatar((res['avatar_version'] as num?)?.toInt() ?? myAvatarVersion + 1);
+    unawaited(refreshDirectory());
+  }
+
+  /// 移除自定义头像，回到按用户名生成的默认头像
+  Future<void> removeOwnAvatar() async {
+    final s = session;
+    if (s == null) throw Exception('请先绑定设备');
+    await api.deleteAvatar(s);
+    applySelfAvatar(0);
+    unawaited(refreshDirectory());
   }
 
   /// 目录未就绪或上次刷新失败时，定时静默重试直到成功

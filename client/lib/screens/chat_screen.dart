@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
@@ -14,6 +15,7 @@ import 'package:path/path.dart' as p;
 import '../models/app_models.dart';
 import '../services/anysend_controller.dart';
 import '../utils/toast.dart';
+import '../widgets/user_avatar.dart';
 
 class ChatScreen extends StatefulWidget {
   final AnysendController controller;
@@ -731,6 +733,8 @@ class _ChatScreenState extends State<ChatScreen> {
                           final showTime = i == 0 ||
                               m.createdAt - list[i - 1].createdAt > 300;
                           return Column(
+                            // 铺满整行宽度，气泡才能按 isMine 真正贴左右两侧
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               if (showTime)
                                 _buildTimeBar(context, m.createdAt),
@@ -875,11 +879,25 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _buildBubble(BuildContext context, ChatMessage m) {
     final cs = Theme.of(context).colorScheme;
-    final align = m.isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start;
-    final bubbleColor = m.isMine
-        ? cs.primaryContainer
-        : cs.surfaceContainerHigh;
-    final textColor = m.isMine ? cs.onPrimaryContainer : cs.onSurface;
+    final mine = m.isMine;
+    final align = mine ? CrossAxisAlignment.end : CrossAxisAlignment.start;
+    // 微信式配色：自己=主色，对方=浅灰（双端同一套取值，暗色模式自适应）
+    final bubbleColor = mine ? cs.primary : cs.surfaceContainerHighest;
+    final textColor = mine ? cs.onPrimary : cs.onSurface;
+
+    final ctl = widget.controller;
+    final baseUrl = ctl.session?.serverUrl;
+    final senderName = ctl.displayNameFor(m.fromUserId, m.fromDisplayName);
+    // 头像镜像：对方在左、自己在右，双方都显示
+    final avatarUserId = mine ? (ctl.session?.userId ?? m.fromUserId) : m.fromUserId;
+    final avatarName = mine ? (ctl.session?.displayName ?? senderName) : senderName;
+    final avatarVersion = mine
+        ? ctl.myAvatarVersion
+        : ctl.avatarVersionFor(m.fromUserId);
+    final maxBubbleWidth = math.min(
+      460.0,
+      MediaQuery.sizeOf(context).width * 0.70,
+    );
 
     final badgeColor = switch (m.mode) {
       TransportMode.p2p => Colors.indigo,
@@ -892,52 +910,95 @@ class _ChatScreenState extends State<ChatScreen> {
     return GestureDetector(
       onLongPress: () => _showMessageDetails(context, m),
       child: Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Column(
-        crossAxisAlignment: align,
-        children: [
-          if (!m.isMine)
-            Padding(
-              padding: const EdgeInsets.only(left: 4, bottom: 2),
-              child: Text(
-                m.fromDisplayName,
-                style: Theme.of(context).textTheme.labelSmall
-                    ?.copyWith(color: cs.onSurfaceVariant),
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (!mine) ...[
+              UserAvatar(
+                userId: avatarUserId,
+                username: avatarName,
+                avatarVersion: avatarVersion,
+                baseUrl: baseUrl,
+                size: 36,
               ),
-            ),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 320),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: bubbleColor,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: m.msgType == 'file_offer' && m.fileOffer != null
-                  ? _buildFileCard(context, m, textColor)
-                  : _LinkifiedText(m.text, color: textColor),
-            ),
-          ),
-          const SizedBox(height: 2),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                m.mode.label,
-                style: TextStyle(fontSize: 10, color: badgeColor),
-              ),
-              const SizedBox(width: 6),
-              Text(switch (m.status) {
-                'sending' => '发送中…',
-                'queued_offline' => '已暂存离线',
-                'failed' => '发送失败',
-                'sent' => '已送达',
-                _ => '',
-              }, style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant)),
+              const SizedBox(width: 8),
             ],
-          ),
-        ],
-      ),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: align,
+                children: [
+                  if (!mine) ...[
+                    Text(
+                      senderName,
+                      style: Theme.of(context)
+                          .textTheme
+                          .labelSmall
+                          ?.copyWith(color: cs.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: 3),
+                  ],
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxBubbleWidth),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: bubbleColor,
+                        borderRadius: mine
+                            ? const BorderRadius.only(
+                                topLeft: Radius.circular(12),
+                                topRight: Radius.circular(12),
+                                bottomLeft: Radius.circular(12),
+                                bottomRight: Radius.circular(4),
+                              )
+                            : const BorderRadius.only(
+                                topLeft: Radius.circular(12),
+                                topRight: Radius.circular(12),
+                                bottomLeft: Radius.circular(4),
+                                bottomRight: Radius.circular(12),
+                              ),
+                      ),
+                      child: m.msgType == 'file_offer' && m.fileOffer != null
+                          ? _buildFileCard(context, m, textColor)
+                          : _LinkifiedText(m.text, color: textColor),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        m.mode.label,
+                        style: TextStyle(fontSize: 10, color: badgeColor),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(switch (m.status) {
+                        'sending' => '发送中…',
+                        'queued_offline' => '已暂存离线',
+                        'failed' => '发送失败',
+                        'sent' => '已送达',
+                        _ => '',
+                      }, style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (mine) ...[
+              const SizedBox(width: 8),
+              UserAvatar(
+                userId: avatarUserId,
+                username: avatarName,
+                avatarVersion: avatarVersion,
+                baseUrl: baseUrl,
+                size: 36,
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

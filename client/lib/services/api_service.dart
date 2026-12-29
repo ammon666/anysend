@@ -26,6 +26,40 @@ class ApiService {
     return jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
   }
 
+  /// 上传头像（客户端已裁成正方形 256px 的 PNG 字节）
+  Future<Map<String, dynamic>> putAvatar(ClientSession session, Uint8List pngBytes) async {
+    final resp = await _client
+        .put(
+          Uri.parse('${_normalize(session.serverUrl)}/api/v1/avatar'),
+          headers: {
+            'Authorization': 'Bearer ${session.deviceToken}',
+            'Content-Type': 'image/png',
+          },
+          body: pngBytes,
+        )
+        .timeout(const Duration(seconds: 25));
+    final body = utf8.decode(resp.bodyBytes);
+    if (resp.statusCode != 200) {
+      throw Exception('上传头像失败 (${resp.statusCode}): $body');
+    }
+    return jsonDecode(body) as Map<String, dynamic>;
+  }
+
+  /// 移除自定义头像（回到按用户名即时生成的默认头像）
+  Future<Map<String, dynamic>> deleteAvatar(ClientSession session) async {
+    final resp = await _client
+        .delete(
+          Uri.parse('${_normalize(session.serverUrl)}/api/v1/avatar'),
+          headers: {'Authorization': 'Bearer ${session.deviceToken}'},
+        )
+        .timeout(const Duration(seconds: 12));
+    final body = utf8.decode(resp.bodyBytes);
+    if (resp.statusCode != 200) {
+      throw Exception('移除头像失败 (${resp.statusCode}): $body');
+    }
+    return body.isEmpty ? <String, dynamic>{} : (jsonDecode(body) as Map<String, dynamic>);
+  }
+
   /// 从绑定 Token（HS256 JWT）payload 中解析服务地址；无效返回 null
   String? parseServerFromBindingToken(String token) {
     final parts = token.trim().split('.');

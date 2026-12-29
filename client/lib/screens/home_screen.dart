@@ -6,6 +6,7 @@ import '../models/app_models.dart';
 import '../services/anysend_controller.dart';
 import '../services/platform_shell_service.dart';
 import '../utils/toast.dart';
+import '../widgets/user_avatar.dart';
 import 'chat_screen.dart';
 import 'settings_screen.dart';
 
@@ -247,7 +248,13 @@ class _HomeScreenState extends State<HomeScreen>
                           ),
                           ...c.directory.map(
                             (u) => ListTile(
-                              leading: const Icon(Icons.person_outline),
+                              leading: UserAvatar(
+                                userId: u.userId,
+                                username: u.username,
+                                avatarVersion: u.avatarVersion,
+                                baseUrl: c.avatarBaseUrl,
+                                size: 34,
+                              ),
                               title: Text(
                                 u.userId == c.session?.userId
                                     ? '${u.displayName} (我的其他设备)'
@@ -367,6 +374,13 @@ class _HomeScreenState extends State<HomeScreen>
                         .where((u) => u.userId != c.session?.userId)
                         .map(
                           (u) => CheckboxListTile(
+                            secondary: UserAvatar(
+                              userId: u.userId,
+                              username: u.username,
+                              avatarVersion: u.avatarVersion,
+                              baseUrl: c.avatarBaseUrl,
+                              size: 32,
+                            ),
                             value: selected.contains(u.userId),
                             title: Text(u.displayName),
                             subtitle: Text('@${u.username}'),
@@ -813,12 +827,12 @@ class _HomeScreenState extends State<HomeScreen>
               selectedTileColor: cs.primaryContainer.withValues(alpha: 0.35),
               leading: Stack(
                 children: [
-                  CircleAvatar(
-                    child: Text(
-                      u.displayName.isNotEmpty
-                          ? u.displayName.characters.first
-                          : '?',
-                    ),
+                  UserAvatar(
+                    userId: u.userId,
+                    username: u.username,
+                    avatarVersion: u.avatarVersion,
+                    baseUrl: c.avatarBaseUrl,
+                    size: 40,
                   ),
                   Positioned(
                     right: 0,

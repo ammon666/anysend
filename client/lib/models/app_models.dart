@@ -143,6 +143,7 @@ class DirectoryUser {
   final String displayName;
   final String role;
   final bool online;
+  final int avatarVersion;
   final List<DeviceInfo> devices;
 
   const DirectoryUser({
@@ -151,6 +152,7 @@ class DirectoryUser {
     required this.displayName,
     required this.role,
     required this.online,
+    this.avatarVersion = 0,
     required this.devices,
   });
 
@@ -160,6 +162,7 @@ class DirectoryUser {
         displayName: j['display_name'] as String,
         role: j['role'] as String? ?? 'member',
         online: j['online'] as bool? ?? false,
+        avatarVersion: (j['avatar_version'] as num?)?.toInt() ?? 0,
         devices: (j['devices'] as List<dynamic>? ?? const [])
             .map((e) => DeviceInfo.fromJson(e as Map<String, dynamic>))
             .toList(),
@@ -171,6 +174,7 @@ class DirectoryUser {
         'display_name': displayName,
         'role': role,
         'online': online,
+        'avatar_version': avatarVersion,
         'devices': devices.map((d) => d.toJson()).toList(),
       };
 }

@@ -3,8 +3,9 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_models.dart';
+import '../widgets/user_avatar.dart';
 
-class StorageService {
+class StorageService implements AvatarPersist {
   static const _kSession = 'anysend_session_v1';
   static const _kMessages = 'anysend_messages_v1';
   static const _kDirectory = 'anysend_directory_v1';
@@ -13,6 +14,7 @@ class StorageService {
   static const _kUpdateMirror = 'anysend_update_mirror';
   static const _kSkipUpdateVersion = 'anysend_skip_update_version';
   static const _kLastUpdateCheck = 'anysend_last_update_check';
+  static const _kAvatarPrefix = 'anysend_avatar_v1|';
 
   Future<ClientSession?> loadSession() async {
     final prefs = await SharedPreferences.getInstance();
@@ -151,5 +153,24 @@ class StorageService {
   Future<void> setLastUpdateCheck(int millis) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_kLastUpdateCheck, millis);
+  }
+
+  // ---------- 头像本地缓存（键含版本号：版本不变就不会再发请求） ----------
+  @override
+  Future<String?> readAvatar(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString('$_kAvatarPrefix$key');
+  }
+
+  @override
+  Future<void> writeAvatar(String key, String base64Value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('$_kAvatarPrefix$key', base64Value);
+  }
+
+  @override
+  Future<void> removeAvatar(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('$_kAvatarPrefix$key');
   }
 }
