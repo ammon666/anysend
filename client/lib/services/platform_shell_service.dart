@@ -394,7 +394,6 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
       if (!await wm.windowManager.isVisible()) {
         await wm.windowManager.show();
       }
-      await wm.windowManager.setFocusable(true);
       await wm.windowManager.focus();
     } catch (_) {
       try {
@@ -641,7 +640,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
         if (_openNotifications.length > 12) {
           _openNotifications.removeAt(0);
         }
-        n.onClicked = () => _openNotifications.remove(n);
+        n.onClick = () => _openNotifications.remove(n);
         await n.show();
       } catch (_) {}
       return;

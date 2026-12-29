@@ -1050,10 +1050,10 @@ class _ChatScreenState extends State<ChatScreen> {
                 final path = await widget.controller
                     .downloadAndDecryptOfflineFile(m);
                 messenger.clearSnackBars();
-                showAnysendToast(context, '文件已解密保存至: `$path');
+                showAnysendToastOn(messenger, '文件已解密保存至: `$path');
               } catch (e) {
                 messenger.clearSnackBars();
-                showAnysendToast(context, '下载失败: `$e');
+                showAnysendToastOn(messenger, '下载失败: `$e');
               }
             },
             icon: const Icon(Icons.download_rounded, size: 16),
