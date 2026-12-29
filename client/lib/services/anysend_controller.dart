@@ -84,7 +84,11 @@ class AnysendController extends ChangeNotifier {
         directory = cached.users;
         groups = cached.groups;
         directoryLoaded = true;
+        // 本地目录缓存里已有头像版本号，先同步一次，
+        // 不用等网络刷新才知道「自己有自定义头像」
+        _syncSelfAvatar();
       }
+      await _warmAvatars();
     }
     loading = false;
     notifyListeners();
@@ -507,6 +511,24 @@ class AnysendController extends ChangeNotifier {
     _scheduleDirectoryRetry();
   }
 
+  /// 冷启动预热头像：首帧之前把本地已有缓存的自定义头像读进内存（含预解码），
+  /// 消除「默认生成图 → 自定义图」的可见跳变。预热在 loading 页内完成且有
+  /// 时间预算，超时即放行，不会拖慢启动。Android / Windows 同一套逻辑。
+  Future<void> _warmAvatars() async {
+    final s = session;
+    if (s == null) return;
+    final urls = <String>[];
+    if (myAvatarVersion > 0) {
+      urls.add(AvatarCache.url(s.serverUrl, s.userId, myAvatarVersion));
+    }
+    for (final u in directory) {
+      if (u.avatarVersion > 0) {
+        urls.add(AvatarCache.url(s.serverUrl, u.userId, u.avatarVersion));
+      }
+    }
+    await AvatarCache.warmUp(urls);
+  }
+
   void _syncSelfAvatar() {
     final meId = session?.userId;
     if (meId == null) return;
@@ -581,7 +603,11 @@ class AnysendController extends ChangeNotifier {
     final s = session;
     if (s == null) throw Exception('请先绑定设备');
     final res = await api.putAvatar(s, png);
-    applySelfAvatar((res['avatar_version'] as num?)?.toInt() ?? myAvatarVersion + 1);
+    final version =
+        (res['avatar_version'] as num?)?.toInt() ?? myAvatarVersion + 1;
+    // 刚上传的字节手上就有，直接种进缓存：新版本头像立刻显示，无需再拉一次
+    AvatarCache.prime(AvatarCache.url(s.serverUrl, s.userId, version), png);
+    applySelfAvatar(version);
     unawaited(refreshDirectory());
   }
 

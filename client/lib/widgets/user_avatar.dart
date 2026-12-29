@@ -25,6 +25,11 @@ class AvatarCache {
   static const int maxEntries = 40;
   static const int persistMaxBytes = 512 * 1024;
 
+  /// 冷启动预热的条目上限与时间预算：预热在 loading 页内完成，
+  /// 超预算就放行首帧（未命中的头像退化为淡入补拉，不会白屏）。
+  static const int warmMaxEntries = 24;
+  static const Duration warmBudget = Duration(milliseconds: 1200);
+
   static String url(String baseUrl, String userId, int version) {
     final base =
         baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
@@ -37,6 +42,81 @@ class AvatarCache {
     while (_order.length > maxEntries) {
       final old = _order.removeAt(0);
       memory.remove(old);
+    }
+  }
+
+  /// 冷启动预热：把本地已持久化的头像一次性读进内存并预解码进 ImageCache，
+  /// 让首帧直接命中自定义头像，消除「默认生成图 → 自定义图」的跳变。
+  static Future<void> warmUp(
+    Iterable<String> urls, {
+    int limit = warmMaxEntries,
+    Duration budget = warmBudget,
+  }) async {
+    final p = persist;
+    if (p == null) return;
+    final targets = <String>[];
+    for (final u in urls) {
+      if (u.isEmpty || memory.containsKey(u) || targets.contains(u)) continue;
+      targets.add(u);
+      if (targets.length >= limit) break;
+    }
+    if (targets.isEmpty) return;
+    try {
+      await Future.wait(targets.map(_warmOne)).timeout(budget);
+    } catch (_) {
+      // 超时 / 本地读异常：已完成的条目照样可用，其余交给首帧后的异步补拉
+    }
+  }
+
+  static Future<void> _warmOne(String fullUrl) async {
+    final p = persist;
+    if (p == null) return;
+    try {
+      final cached = await p.readAvatar(fullUrl);
+      if (cached == null || cached.isEmpty) return;
+      final bytes = base64Decode(cached);
+      if (bytes.isEmpty) return;
+      memory[fullUrl] = bytes;
+      _touch(fullUrl);
+      await _primeDecode(bytes);
+    } catch (_) {
+      // 单条损坏不影响其它头像
+    }
+  }
+
+  /// 刚上传/刚拿到的头像直接塞进缓存，避免为已知字节再跑一趟网络
+  static void prime(String fullUrl, Uint8List bytes) {
+    if (fullUrl.isEmpty || bytes.isEmpty) return;
+    memory[fullUrl] = bytes;
+    _touch(fullUrl);
+    unawaited(_primeDecode(bytes));
+    final p = persist;
+    if (p != null && bytes.lengthInBytes <= persistMaxBytes) {
+      unawaited(p.writeAvatar(fullUrl, base64Encode(bytes)));
+    }
+  }
+
+  /// 预解码：`Image.memory` 首帧即可命中 ImageCache，不会出现解码空帧
+  static Future<void> _primeDecode(Uint8List bytes) async {
+    final provider = MemoryImage(bytes);
+    final stream = provider.resolve(ImageConfiguration.empty);
+    final completer = Completer<void>();
+    late ImageStreamListener listener;
+    void done() {
+      if (!completer.isCompleted) completer.complete();
+    }
+
+    listener = ImageStreamListener(
+      (_, __) => done(),
+      onError: (_, __) => done(),
+    );
+    stream.addListener(listener);
+    try {
+      await completer.future.timeout(const Duration(milliseconds: 600));
+    } catch (_) {
+      // 解码超时不阻塞启动
+    } finally {
+      stream.removeListener(listener);
     }
   }
 
@@ -64,6 +144,7 @@ class AvatarCache {
           final bytes = base64Decode(cached);
           memory[fullUrl] = bytes;
           _touch(fullUrl);
+          await _primeDecode(bytes);
           return bytes;
         }
       } catch (_) {
@@ -77,13 +158,14 @@ class AvatarCache {
       if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
         memory[fullUrl] = resp.bodyBytes;
         _touch(fullUrl);
+        unawaited(_primeDecode(resp.bodyBytes));
         if (p != null && resp.bodyBytes.lengthInBytes <= persistMaxBytes) {
           unawaited(p.writeAvatar(fullUrl, base64Encode(resp.bodyBytes)));
         }
         return resp.bodyBytes;
       }
     } catch (_) {
-      // 离线或服务器不可达：返回 null，由组件回落到默认生成头像
+      // 离线或服务器不可达：返回 null，由组件保持占位/默认头像
     }
     return null;
   }
@@ -151,7 +233,7 @@ class GeneratedAvatar extends StatelessWidget {
   }
 }
 
-/// 用户头像组件：自定义头像（带两级缓存）+ 默认生成头像 + 可选在线状态点
+/// 用户头像组件：自定义头像（带两级缓存 + 启动预热）+ 默认生成头像 + 可选在线状态点
 class UserAvatar extends StatefulWidget {
   const UserAvatar({
     super.key,
@@ -182,6 +264,9 @@ class _UserAvatarState extends State<UserAvatar> {
   Uint8List? _bytes;
   String? _loadedUrl;
 
+  /// 自定义头像仍在途中：用中性占位而不是默认字母图，避免可见跳变
+  bool _waiting = false;
+
   String? get _url {
     final base = widget.baseUrl;
     if (base == null || base.isEmpty || widget.avatarVersion <= 0) return null;
@@ -197,6 +282,11 @@ class _UserAvatarState extends State<UserAvatar> {
   @override
   void didUpdateWidget(covariant UserAvatar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.userId != widget.userId) {
+      // 换人必须清空，绝不能闪现上一位用户的头像
+      _bytes = null;
+      _waiting = false;
+    }
     if (oldWidget.userId != widget.userId ||
         oldWidget.avatarVersion != widget.avatarVersion ||
         oldWidget.baseUrl != widget.baseUrl) {
@@ -204,11 +294,14 @@ class _UserAvatarState extends State<UserAvatar> {
     }
   }
 
+  /// 同步查缓存 → 命中则首帧就是自定义图；未命中才走异步补拉（淡入）。
+  /// 该方法只在 initState / didUpdateWidget（本帧会重建）里调用，不主动 setState。
   void _scheduleLoad() {
     final url = _url;
     if (url == null) {
-      _bytes = null;
       _loadedUrl = null;
+      _bytes = null;
+      _waiting = false;
       return;
     }
     if (_loadedUrl == url) return;
@@ -216,12 +309,18 @@ class _UserAvatarState extends State<UserAvatar> {
     final cached = AvatarCache.memory[url];
     if (cached != null) {
       _bytes = cached;
+      _waiting = false;
       return;
     }
+    // 未命中：保留旧版本头像（若有）作为过渡，不回到默认字母图
+    _waiting = true;
     AvatarCache.fetch(url).then((bytes) {
       if (!mounted) return;
       if (_loadedUrl != url) return;
-      setState(() => _bytes = bytes);
+      setState(() {
+        if (bytes != null) _bytes = bytes;
+        _waiting = false;
+      });
     });
   }
 
@@ -229,6 +328,7 @@ class _UserAvatarState extends State<UserAvatar> {
     final bytes = _bytes;
     if (bytes != null) {
       return ClipOval(
+        key: const ValueKey<String>('avatar-image'),
         child: Image.memory(
           bytes,
           width: widget.size,
@@ -240,7 +340,26 @@ class _UserAvatarState extends State<UserAvatar> {
         ),
       );
     }
-    return GeneratedAvatar(username: widget.username, size: widget.size);
+    if (_waiting) {
+      return Container(
+        key: const ValueKey<String>('avatar-waiting'),
+        width: widget.size,
+        height: widget.size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Color.lerp(
+            DefaultAvatar.colorFor(widget.username),
+            Theme.of(context).colorScheme.surface,
+            0.82,
+          ),
+        ),
+      );
+    }
+    return GeneratedAvatar(
+      key: const ValueKey<String>('avatar-generated'),
+      username: widget.username,
+      size: widget.size,
+    );
   }
 
   @override
@@ -251,7 +370,12 @@ class _UserAvatarState extends State<UserAvatar> {
         shape: BoxShape.circle,
         border: border == null ? null : Border.all(color: border, width: 1.2),
       ),
-      child: _core(),
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 180),
+        switchInCurve: Curves.easeOut,
+        switchOutCurve: Curves.easeIn,
+        child: _core(),
+      ),
     );
     if (!widget.showPresence || widget.online == null) return avatar;
     return SizedBox(

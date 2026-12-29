@@ -81,6 +81,15 @@
 3. **重新登录 / 换机恢复**：绑定成功后 Token 原文保存在该设备名下（`devices.binding_token`），`/user` 设备列表每台设备可随时「复制 Token」。设备退出或重装后，粘贴**同一个 Token** 即恢复**原 `device_id`**，离线消息与文件记录连续；恢复不要求 Token 未过期或未使用，只要求 Token 原文与设备记录匹配（`POST /api/v1/auth/bind` 的恢复路径）。
 4. **失效**：`/user` 解绑设备（或管理后台删除设备）时，该 Token 随之失效；`binding_tokens` 里未使用的 Token 可在 `/user` 主动吊销（`DELETE /api/v1/user/binding-tokens/{token_id}`）。
 
+### 3.2 头像：默认生成图与自定义头像缓存
+
+- **默认头像**：未上传自定义头像（`avatar_version = 0`）时，客户端与网页端用同一算法即时生成——用户名做 FNV-1a(32bit，按 UTF-16 code unit) 取色 + 首字符大写，不依赖任何网络请求。
+- **自定义头像**：`/user` 或客户端上传，服务端统一裁成 256px 方形 PNG 存盘并递增 `avatar_version`；静态读取地址为 `<server>/avatars/<user_id>.v<n>.png`，URL 含版本号，因此可以长期强缓存，「不改就不拉」。
+- **客户端两级缓存**：内存 LRU（上限 40 条）+ 本地持久缓存（`SharedPreferences`，键含版本号，单条 ≤512KB）。
+- **冷启动一致性**：`AnysendController.init()` 在结束 loading 之前先按本地目录缓存里的 `avatar_version` 调 `AvatarCache.warmUp()`，把已持久化的头像读进内存并预解码进 `ImageCache`，首帧即为自定义头像，不出现「默认图 → 自定义图」跳变；预热有 1200ms 预算与 24 条上限，超时直接放行首帧，不拖慢启动。
+- **未命中缓存时**：仅在确实没有任何本地缓存记录（首次登录、他人头像首次出现）时才走网络，拉回后用 180ms 淡入切换；`avatar_version > 0` 且头像在途时显示同色系的淡色占位圆，不画默认字母图，避免硬切。
+- **换人保护**：`userId` 变化时立即清空旧字节，绝不闪现上一位用户的头像。
+
 ---
 
 ## 4. 消息与文件路由策略
@@ -306,6 +315,16 @@ Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代�
 - **数据库**：`offline_messages` 通过 `ALTER TABLE ... ADD COLUMN from_device_name TEXT NOT NULL DEFAULT ''` 幂等补列（新增 `has_column()` 助手）。**无需清库**，现有用户、设备绑定、群组、Webhook、头像数据全部保留。
 - **删除清理**：删除设备（用户在 `/user` 解绑、管理后台删设备）会一并清掉该设备的收件离线消息；删除用户（单个或批量）再额外清掉该用户的个人 Webhook。设备表、绑定 Token 表、群成员表、`blob_acks` 已有 `ON DELETE CASCADE`，无需手写。管理/解绑接口响应新增 `purged_messages` 字段。
 
+### 头像冷启动跳变修复（2026-12-29，v1.1.4+15）
+
+最终状态（Android / Windows 共用同一份 `user_avatar.dart`，双端一致）：
+
+- **首帧即正确**：冷启动在 loading 阶段完成头像预热（本地持久缓存 → 内存 + 预解码进 `ImageCache`），不再出现先显示默认生成图、过一下才切自定义图的跳变。
+- **自己的头像不再等网络**：本地目录缓存里已带 `avatar_version`，启动时立即 `_syncSelfAvatar()`，`/settings` 与自己的消息气泡首帧就用正确的版本号。
+- **真未缓存才淡入**：只有本地从未缓存过该版本头像时才走网络，且用 180ms 淡入而非硬切；在途期间显示淡色占位圆，不画默认字母图。
+- **上传即时生效**：上传成功后直接把已有字节 `AvatarCache.prime()` 进缓存，无需再拉一次服务器。
+- **无需重绑、不涉及服务端与数据库**：纯客户端渲染时序修复，Hub 接口与数据不变。
+
 ### 更新过程（v1.1.4+15）
 
 | 文件 | 改动 |
@@ -321,3 +340,6 @@ Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代�
 | `client/lib/services/anysend_controller.dart` | 出网信封与局域网文件头带上设备名；入站解析该字段；新增 `deviceNameFor()` 反查 |
 | `client/lib/screens/chat_screen.dart` | 同账号来消息顶部显示设备名；「消息详情」新增「发送设备」 |
 | `client/lib/version.dart` / `client/pubspec.yaml` | 版本同步 1.1.4+15 |
+| `client/lib/widgets/user_avatar.dart` | 新增 `AvatarCache.warmUp()` / `prime()` / `_primeDecode()`；`UserAvatar` 增加在途占位、`AnimatedSwitcher` 淡入、换人清空 |
+| `client/lib/services/anysend_controller.dart` | `init()` 里读缓存目录后补 `_syncSelfAvatar()` 并 `await _warmAvatars()`；新增 `_warmAvatars()`；`uploadAvatar()` 种入本地字节 |
+| `docs/DESIGN.md` | 新增 §3.2 头像体系；更新记录补充设备名显示与头像跳变修复 |
