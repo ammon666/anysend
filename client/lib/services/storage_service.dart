@@ -1,5 +1,7 @@
 import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
+
 import '../models/app_models.dart';
 
 class StorageService {
@@ -8,6 +10,9 @@ class StorageService {
   static const _kDirectory = 'anysend_directory_v1';
   static const _kCustomNtfyUrl = 'anysend_custom_ntfy_url';
   static const _kCustomNtfyTopic = 'anysend_custom_ntfy_topic';
+  static const _kUpdateMirror = 'anysend_update_mirror';
+  static const _kSkipUpdateVersion = 'anysend_skip_update_version';
+  static const _kLastUpdateCheck = 'anysend_last_update_check';
 
   Future<ClientSession?> loadSession() async {
     final prefs = await SharedPreferences.getInstance();
@@ -58,7 +63,7 @@ class StorageService {
 
   /// 联系人目录本地缓存：启动时先展示，后台静默刷新
   Future<({List<DirectoryUser> users, List<GroupInfo> groups})?>
-      loadDirectoryCache() async {
+  loadDirectoryCache() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_kDirectory);
     if (raw == null || raw.isEmpty) return null;
@@ -78,7 +83,9 @@ class StorageService {
   }
 
   Future<void> saveDirectoryCache(
-      List<DirectoryUser> users, List<GroupInfo> groups) async {
+    List<DirectoryUser> users,
+    List<GroupInfo> groups,
+  ) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _kDirectory,
@@ -106,5 +113,43 @@ class StorageService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kCustomNtfyUrl, url.trim());
     await prefs.setString(_kCustomNtfyTopic, topic.trim());
+  }
+
+  // ---- 自动更新偏好 ----
+  Future<({String mirrorPrefix, String skippedVersion})>
+  loadUpdatePrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (
+      mirrorPrefix: prefs.getString(_kUpdateMirror) ?? '',
+      skippedVersion: prefs.getString(_kSkipUpdateVersion) ?? '',
+    );
+  }
+
+  Future<void> setUpdateMirrorPrefix(String prefix) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefix.isEmpty) {
+      await prefs.remove(_kUpdateMirror);
+    } else {
+      await prefs.setString(_kUpdateMirror, prefix.trim());
+    }
+  }
+
+  Future<void> setSkippedUpdateVersion(String version) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (version.isEmpty) {
+      await prefs.remove(_kSkipUpdateVersion);
+    } else {
+      await prefs.setString(_kSkipUpdateVersion, version);
+    }
+  }
+
+  Future<int> lastUpdateCheck() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_kLastUpdateCheck) ?? 0;
+  }
+
+  Future<void> setLastUpdateCheck(int millis) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_kLastUpdateCheck, millis);
   }
 }

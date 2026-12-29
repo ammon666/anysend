@@ -14,6 +14,7 @@ import 'lan_service.dart';
 import 'p2p_service.dart';
 import 'platform_shell_service.dart';
 import 'storage_service.dart';
+import 'update_service.dart';
 import 'windows_integration_service.dart';
 import 'ws_service.dart';
 
@@ -26,6 +27,9 @@ class AnysendController extends ChangeNotifier {
   final WindowsIntegrationService winIpc = WindowsIntegrationService();
   final P2pService p2p = P2pService();
   final PlatformShellService shell = PlatformShellService.instance;
+
+  /// 自动更新（GitHub Releases 清单 → 下载 → 一键安装）
+  final UpdateService updates = UpdateService();
   final Uuid _uuid = const Uuid();
 
   /// 待回执的 P2P 文本发送（key = msgId|peerEndpointId）。
@@ -152,9 +156,7 @@ class AnysendController extends ChangeNotifier {
   }
 
   /// 唯一入网通道：粘贴绑定 Token（内含服务地址）→ 解析 → 调绑定 API → 建立 session
-  Future<void> bindWithToken({
-    required String bindingToken,
-  }) async {
+  Future<void> bindWithToken({required String bindingToken}) async {
     final serverUrl = api.parseServerFromBindingToken(bindingToken);
     if (serverUrl == null) {
       throw Exception('Token 无效：无法解析服务地址，请复制完整的绑定 Token');
@@ -1024,7 +1026,13 @@ class AnysendController extends ChangeNotifier {
   }
 
   static const List<String> _imageExts = [
-    'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic',
+    'jpg',
+    'jpeg',
+    'png',
+    'gif',
+    'webp',
+    'bmp',
+    'heic',
   ];
 
   bool isImageName(String name) {
@@ -1072,6 +1080,7 @@ class AnysendController extends ChangeNotifier {
       _previewInFlight.remove(blobId);
     }
   }
+
   List<DeviceInfo> _resolveTargetDevices({
     String? targetUserId,
     String? groupId,

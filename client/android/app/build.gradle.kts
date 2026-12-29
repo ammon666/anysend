@@ -72,4 +72,6 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    // 自动更新：MainActivity 用 androidx FileProvider 暴露下载目录
+    implementation("androidx.core:core:1.13.1")
 }

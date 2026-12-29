@@ -8,6 +8,8 @@
     <!-- gal 保存相册：API 29 及以下需要写存储权限 -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 自动更新：下载 APK 后唤起系统安装器需要该权限 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
 
@@ -50,6 +52,16 @@
             </intent-filter>
 
         </activity>
+        <!-- 更新包 FileProvider：把下载好的 APK 以 content:// 交给系统安装器 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.anysend.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/anysend_file_paths" />
+        </provider>
         <!-- 前台保活服务（flutter_foreground_task）：服务名不可改 -->
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
