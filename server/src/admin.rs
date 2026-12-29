@@ -96,7 +96,7 @@ async fn admin_login(
         ));
     }
     let token_ok = !state.config.admin_token.is_empty()
-        && jwt::constant_time_eq_digest(req.token.trim(), &state.config.admin_token);
+        && crate::jwt::constant_time_eq_digest(req.token.trim(), &state.config.admin_token);
     if !token_ok {
         tracing::warn!("管理后台登录失败（令牌不匹配）");
         return Err(api_err(StatusCode::UNAUTHORIZED, "管理令牌错误"));
