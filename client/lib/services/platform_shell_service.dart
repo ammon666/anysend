@@ -449,23 +449,14 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
 
   /// 只清除某个会话的系统通知（打开该会话 / 在该会话里收到新消息时用）
   Future<void> cancelConversationNotifications(String conversationId) async {
+    if (conversationId.isEmpty) return;
     final ids = _androidNotifyIds.remove(conversationId);
-    if (_isAndroid && _androidNotificationsReady && ids != null) {
-      for (final id in ids) {
-        try {
-          await _localNotifications.cancel(id);
-        } catch (_) {}
-      }
-    }
-    for (final n in List<LocalNotification>.from(_openNotifications)) {
-      final matched = conversationId.isEmpty ||
-          n.title == conversationId ||
-          (n.title ?? '').contains(conversationId);
-      if (!matched) continue;
+    if (ids == null) return;
+    if (!_isAndroid || !_androidNotificationsReady) return;
+    for (final id in ids) {
       try {
-        await n.close();
+        await _localNotifications.cancel(id: id);
       } catch (_) {}
-      _openNotifications.remove(n);
     }
   }
 
