@@ -304,6 +304,7 @@ Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代�
 - **界面显示**：收到的消息若 `from_user_id` 与自己相同（同账号其它设备发来），气泡顶部灰色小字显示「用户名 · 设备名」；跨用户消息维持原样只显示用户名；自己发出的一侧不标注设备名。长按气泡的「消息详情」新增「发送设备」行。
 - **取值口径**：显示的是发送时刻入库的设备名（改名不回溯历史消息）；补列之前的历史消息该字段为空串，客户端按 `from_device_id` 从目录缓存/本机会话反查（`deviceNameFor`），查不到就退回只显示用户名，不会出现空标签。
 - **数据库**：`offline_messages` 通过 `ALTER TABLE ... ADD COLUMN from_device_name TEXT NOT NULL DEFAULT ''` 幂等补列（新增 `has_column()` 助手）。**无需清库**，现有用户、设备绑定、群组、Webhook、头像数据全部保留。
+- **删除清理**：删除设备（用户在 `/user` 解绑、管理后台删设备）会一并清掉该设备的收件离线消息；删除用户（单个或批量）再额外清掉该用户的个人 Webhook。设备表、绑定 Token 表、群成员表、`blob_acks` 已有 `ON DELETE CASCADE`，无需手写。管理/解绑接口响应新增 `purged_messages` 字段。
 
 ### 更新过程（v1.1.4+15）
 
@@ -313,6 +314,9 @@ Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代�
 | `server/src/db.rs` | 建表补列 + `has_column()` 幂等迁移；`store_offline_message` 列与占位符 15→16、`fetch_pending_messages` 选取列与行映射索引同步 |
 | `server/src/main.rs` | `send_message` 用发送设备的 `device_name` 填充 `from_device_name` |
 | `server/src/webhook.rs` | Webhook 信封 `from_device_name` 填 Webhook 名称 |
+| `server/src/db.rs`（清理） | 新增 `purge_device_offline_messages()` / `purge_user_webhooks()` |
+| `server/src/admin.rs` | 删用户、批量删用户、删设备时调用上述清理，响应补 `purged_messages` |
+| `server/src/web.rs` | `/user` 解绑设备时同步清离线消息 |
 | `client/lib/models/app_models.dart` | `ChatMessage.fromDeviceName` 字段与 `toJson` / `fromJson` / `copyWith` |
 | `client/lib/services/anysend_controller.dart` | 出网信封与局域网文件头带上设备名；入站解析该字段；新增 `deviceNameFor()` 反查 |
 | `client/lib/screens/chat_screen.dart` | 同账号来消息顶部显示设备名；「消息详情」新增「发送设备」 |

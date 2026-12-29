@@ -202,7 +202,10 @@ async fn admin_delete_user(
         mapped.filter_map(|r| r.ok()).collect()
     };
     let mut deleted_devices = 0;
+    let mut purged_messages = 0;
     for device_id in &devices {
+        purged_messages += db::purge_device_offline_messages(&conn, device_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         conn.execute(
             "DELETE FROM devices WHERE device_id = ?1",
             [&device_id],
@@ -210,14 +213,17 @@ async fn admin_delete_user(
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         deleted_devices += 1;
     }
+    let _ = db::purge_user_webhooks(&conn, &user_id);
     let deleted_users = conn
         .execute("DELETE FROM users WHERE user_id = ?1", [&user_id])
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    drop(conn);
     crate::web::purge_avatar_history(&state, &user_id);
     Ok(Json(json!({
         "ok": true,
         "deleted_users": deleted_users,
-        "deleted_devices": deleted_devices
+        "deleted_devices": deleted_devices,
+        "purged_messages": purged_messages
     })))
 }
 
@@ -263,10 +269,12 @@ async fn admin_batch_users(
                 };
                 let mut n = 0usize;
                 for d in devices {
+                    let _ = db::purge_device_offline_messages(&conn, &d);
                     n += conn
                         .execute("DELETE FROM devices WHERE device_id = ?1", [&d])
                         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
                 }
+                let _ = db::purge_user_webhooks(&conn, id);
                 conn.execute("DELETE FROM users WHERE user_id = ?1", [id])
                     .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
             }
@@ -341,10 +349,12 @@ async fn admin_delete_device(
         .db
         .lock()
         .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    let purged = db::purge_device_offline_messages(&conn, &device_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let deleted = conn
         .execute("DELETE FROM devices WHERE device_id = ?1", [&device_id])
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "ok": true, "deleted": deleted })))
+    Ok(Json(json!({ "ok": true, "deleted": deleted, "purged_messages": purged })))
 }
 
 async fn admin_update_device(

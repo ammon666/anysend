@@ -1066,3 +1066,21 @@ pub fn insert_invite(
     )?;
     Ok(())
 }
+
+// ---------------- 删除设备/用户时的遗留数据清理 ----------------
+
+/// 删除设备时一并清理其收件离线消息（设备与绑定 Token 由外键 CASCADE 处理）
+pub fn purge_device_offline_messages(conn: &Connection, device_id: &str) -> SqlResult<usize> {
+    conn.execute(
+        "DELETE FROM offline_messages WHERE to_device_id = ?1",
+        params![device_id],
+    )
+}
+
+/// 删除用户时清理其个人 Webhook（群发 Webhook 由管理员单独管理）
+pub fn purge_user_webhooks(conn: &Connection, user_id: &str) -> SqlResult<usize> {
+    conn.execute(
+        "DELETE FROM webhooks WHERE target_type = 'user' AND target_id = ?1",
+        params![user_id],
+    )
+}

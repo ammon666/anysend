@@ -800,11 +800,13 @@ async fn unbind_my_device(
         .db
         .lock()
         .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    let purged = db::purge_device_offline_messages(&conn, &device_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let n = conn
         .execute(
             "DELETE FROM devices WHERE device_id = ?1",
             rusqlite::params![device_id],
         )
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "ok": true, "deleted": n })))
+    Ok(Json(json!({ "ok": true, "deleted": n, "purged_messages": purged })))
 }
