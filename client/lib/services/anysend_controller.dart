@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
@@ -119,6 +120,8 @@ class AnysendController extends ChangeNotifier {
 
     shell.onIncomingFiles = enqueueExternalFiles;
     shell.onIncomingText = enqueueExternalText;
+    shell.onNotificationTap = (conversationId) =>
+        onOpenConversationById?.call(conversationId);
     try {
       await shell.init();
     } catch (e) {
@@ -339,6 +342,21 @@ class AnysendController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 服务端吊销（网页解绑/管理页删除或禁用设备/Token 失效）后的强制登出：
+  /// 清空本地会话与消息库，客户端回到绑定 Token 页。
+  Future<void> forcedLogout(String reason) async {
+    if (session == null) return;
+    debugPrint('forcedLogout: $reason');
+    forcedLogoutReason = reason;
+    await logout();
+    notifyListeners();
+  }
+
+  bool _isAuthError(Object e) {
+    final m = e.toString();
+    return m.contains('(401)') || m.contains('401');
+  }
+
   Future<void> logout() async {
     ws.dispose();
     await lan.stop();
@@ -346,6 +364,12 @@ class AnysendController extends ChangeNotifier {
     _p2pAttempts.clear();
     _textStates.clear();
     await storage.clearSession();
+    // 本地消息与缓存一并清空：换账号/重新绑定视为全新设备，不继承旧消息
+    messages = [];
+    _msgIds.clear();
+    _previewCache.clear();
+    _thumbCache.clear();
+    await storage.clearMessages();
     convs.forgetAll();
     session = null;
     unawaited(_syncBadgeOnReset());
@@ -393,6 +417,9 @@ class AnysendController extends ChangeNotifier {
       } else if (ev == 'welcome') {
         syncPendingMessages();
         refreshDirectory();
+      } else if (ev == 'device_revoked') {
+        // 本设备已在服务端被解绑/删除/禁用：清本地库并回到绑定页
+        unawaited(forcedLogout('设备已被解绑或移除，请重新绑定'));
       }
     };
     ws.connect(s);
@@ -633,7 +660,11 @@ class AnysendController extends ChangeNotifier {
       directoryLoaded = true;
       directoryError = null;
       unawaited(storage.saveDirectoryCache(directory, groups));
-    } catch (_) {
+    } catch (e) {
+      if (_isAuthError(e)) {
+        unawaited(forcedLogout('登录状态已失效，请重新绑定设备'));
+        return;
+      }
       directoryError = '联系人目录加载失败';
     } finally {
       loadingDirectory = false;
@@ -812,7 +843,11 @@ class AnysendController extends ChangeNotifier {
       if (ackIds.isNotEmpty) {
         await api.ackMessages(s, ackIds);
       }
-    } catch (_) {}
+    } catch (e) {
+      if (_isAuthError(e)) {
+        unawaited(forcedLogout('登录状态已失效，请重新绑定设备'));
+      }
+    }
   }
 
   Future<void> _handleIncomingEnvelope(
@@ -1194,12 +1229,33 @@ class AnysendController extends ChangeNotifier {
           targetDeviceIds: hubTargets.map((d) => d.deviceId).toList(),
         );
 
+        // 缩略图：图片消息额外生成 320px 小图，用同一文件密钥单独加密上传。
+        // 接收端列表先拉缩略图秒显，点开大图才下载原图。失败不影响原图发送。
+        String? thumbBlobId;
+        if (isImageFileName(fileName)) {
+          try {
+            final t = await generateThumbnailBytes(plainBytes);
+            if (t != null) {
+              final tEnc = await crypto.encryptFileBytes(t, fileKey);
+              thumbBlobId = await api.uploadEncryptedBlob(
+                s,
+                encryptedBytes: tEnc,
+                sha256Hex: await crypto.sha256Hex(t),
+                targetDeviceIds: hubTargets.map((d) => d.deviceId).toList(),
+              );
+            }
+          } catch (_) {
+            thumbBlobId = null;
+          }
+        }
+
         final offerJson = jsonEncode(
           FileOffer(
             fileName: fileName,
             fileSize: plainBytes.length,
             sha256: sha256Hex,
             blobId: blobId,
+            thumbBlobId: thumbBlobId,
             fileKeyBase64: fileKey,
           ).toJson(),
         );
@@ -1335,7 +1391,94 @@ class AnysendController extends ChangeNotifier {
 
   /// 预览缓存：只解密到应用临时目录（不落用户下载目录），同一 blobId 只取一次。
   final Map<String, String> _previewCache = {};
+
+  /// 缩略图缓存（key = 原图 blobId，value = 解密后的缩略图本地路径）
+  final Map<String, String> _thumbCache = {};
+  final Set<String> _thumbInFlight = {};
+
+  /// 强制登出原因（设备被解绑/禁用、Token 失效）。UI 层弹提示后置空。
+  String? forcedLogoutReason;
+
+  /// 通知点击/路由回调：由 HomeScreen 注册（conversationId -> 打开会话）
+  void Function(String conversationId)? onOpenConversationById;
   final Set<String> _previewInFlight = {};
+
+  static const int _thumbMaxEdge = 320;
+
+  static bool isImageFileName(String name) {
+    final ext = p.extension(name).toLowerCase();
+    const imgs = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif'];
+    return imgs.contains(ext);
+  }
+
+  /// 生成长边 <=320px 的 PNG 缩略图字节；图片本身已小于阈值或解码失败返回 null
+  Future<Uint8List?> generateThumbnailBytes(Uint8List bytes) async {
+    try {
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final w = descriptor.width;
+      final h = descriptor.height;
+      final scale = _thumbMaxEdge / (w > h ? w : h);
+      if (scale >= 1) return null; // 本身就是小图，直接用原图
+      final codec = await descriptor.instantiateCodec(
+        targetWidth: (w * scale).round().clamp(1, w),
+        targetHeight: (h * scale).round().clamp(1, h),
+      );
+      final frame = await codec.getNextFrame();
+      final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
+      frame.image.dispose();
+      codec.dispose();
+      return data?.buffer.asUint8List();
+    } catch (e) {
+      debugPrint('thumbnail generate failed: $e');
+      return null;
+    }
+  }
+
+  /// 取（并缓存）消息缩略图的解密本地路径。没有缩略图 blob 时返回 null。
+  Future<String?> ensureThumbnail(ChatMessage msg) async {
+    final s = session;
+    final offer = msg.fileOffer;
+    if (s == null || offer == null) return null;
+    final thumbBlobId = offer.thumbBlobId;
+    if (thumbBlobId == null || thumbBlobId.isEmpty) return null;
+    final fileKey = offer.fileKeyBase64;
+    if (fileKey == null) return null;
+    final cacheKey = offer.blobId ?? thumbBlobId;
+    final cached = _thumbCache[cacheKey];
+    if (cached != null && File(cached).existsSync()) return cached;
+    if (!_thumbInFlight.add(thumbBlobId)) {
+      return _thumbCache[cacheKey];
+    }
+    try {
+      final enc = await api.downloadEncryptedBlob(s, thumbBlobId);
+      final plain = await crypto.decryptFileBytes(enc, fileKey);
+      final tmp = await getTemporaryDirectory();
+      final dir = Directory(p.join(tmp.path, 'anysend_thumbs'));
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      final target = File(p.join(dir.path, '$thumbBlobId.png'));
+      await target.writeAsBytes(plain, flush: true);
+      _thumbCache[cacheKey] = target.path;
+      return target.path;
+    } catch (e) {
+      debugPrint('thumb cache failed: $e');
+      return null;
+    } finally {
+      _thumbInFlight.remove(thumbBlobId);
+    }
+  }
+
+  /// 设置页展示的局域网直连状态摘要
+  String lanStatusSummary() {
+    if (session == null) return '未登录';
+    final fresh = lan.peers.values.where((v) => v.isFresh).toList();
+    if (fresh.isEmpty) {
+      return '未发现局域网设备（消息走服务器中转）';
+    }
+    final names = fresh.map((v) => v.deviceName).toSet().toList();
+    final ips = fresh.map((v) => v.ip).toSet().take(2).toList();
+    return '局域网直连中：${names.join('、')}（${ips.join(', ')}）';
+  }
 
   Future<String?> ensureCachedMedia(ChatMessage msg) async {
     final s = session;

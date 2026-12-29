@@ -371,3 +371,40 @@ Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代�
 | 卸载清理 | `installer/windows/anysend.iss` 的 `[Registry]`（`ValueType: none` + `uninsdeletevalue`） | 不创建键、卸载时删除 `Anysend` 启动项 |
 
 **未做**：Android 开机自启。需要 `RECEIVE_BOOT_COMPLETED` 权限与前台服务（`flutter_foreground_task`）联动，Android 14+ 对后台启动前台服务有类型与时机限制，且无法在不重新签包实测的前提下保证「开机静默保活而不弹界面」。本轮只做 Windows，Android 端继续用「后台保活（前台服务）」开关。
+
+
+### 解绑即下线、缩略图、直连广播等 8 项修复（2026-12-29，v1.1.7+18）
+
+阿蒙实测 1.1.6 后反馈 6 项 + 追加 2 项，同批修复：
+
+**1. 解绑/删除/禁用设备后立刻踢下线并清历史**：此前仅删库，WS 连接与本地消息库还在。
+- 服务端：`admin.rs` 的删除设备、禁用/启用设备、批量操作（删除/重置密码）在库操作后统一「踢下线」；`web.rs` 的 `/user` 解绑接口同样处理。踢下线 = 先清该设备离线队列，再经 WS 推 `device_revoked` 事件并断开连接（`PresenceHub` 新增 `drop_connection()`）。`std::sync::Mutex` 的 guard 不能跨 await，实现为收集待踢列表、`drop(conn)` 后再逐台异步踢。
+- 客户端：收到 `device_revoked` 或 API 返回 401 即 `forcedLogout()`：清空会话、本地消息（`storage.clearMessages()`）、预览/缩略图缓存，回到绑定 Token 页并弹原因提示（设备被解绑/Token 失效）。重新绑定生成新 `device_id`，按新设备处理，收不到旧消息。
+
+**2. Windows 会话行动作不再常驻**：左滑动作按钮改为仅左滑时出现；桌面端禁用左滑（`SwipeActionsRow.enabled=false`），改用右键（`onSecondaryTapUp`，等同长按菜单），不再遮挡内容。
+
+**3. Windows 右键发送报错**：待实机日志定位（本轮先保证菜单与 IPC 路径在 1.1.7 中可诊断）。
+
+**4. 网页 `/user` 刷新闪登录页 + 改密后旧会话失效**：页面初始渲染改为「检查登录中…」占位卡，`/auth/me` 校验通过才进主界面，失败才显示登录表单。密码体系增加 `users.pw_version`：`change_password`、管理端 `reset_password` 时 `+1`，网页会话 JWT 携带该版本号、`require_user_session` 每次比对 DB，不一致即 401，改密/重置后所有网页会话立刻失效。
+
+**5. 手机锁屏保活**：通知 channel 提升为 `Importance.high + Priority.high + NotificationVisibility.public`；新增 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 权限与「锁屏保持提醒（电池优化白名单）」设置项（`MainActivity` 新增 `isIgnoringBatteryOptimizations` / `requestIgnoreBatteryOptimizations` MethodChannel 方法，弹系统授权框）。国产 ROM 仍可能需手动开自启动，设置页有提示。
+
+**6. 点通知进对应会话**：`AndroidNotificationDetails` 增加可选 `payload: conversationId`；初始化传 `onDidReceiveNotificationResponse` 回调，并读取 `getNotificationAppLaunchDetails()` 处理冷启。回调经 `AnysendController.onOpenConversationById` 路由到 HomeScreen 打开会话。
+
+**7. 局域网直连发现修复（VPN 场景）**：`LanService._sendBeacon` 原来只发受限广播 `255.255.255.255`，开着 VPN 时该包通常从默认路由（VPN 隧道）出去，局域网收不到。现改为遍历 `NetworkInterface.list()` 所有 IPv4 网卡，对系统算好的每个子网定向广播地址（`InterfaceAddress.broadcast`）各发一份（并保留受限广播兜底）。Windows 防火墙：per-user 安装器无权预写防火墙规则，改为应用内按钮提权 `netsh advfirewall` 放行（规则名 `AnysendLAN`，一次 UAC 永久生效），设置页显示防火墙状态。设置页新增「局域网直连」状态行（直连中显示设备名与 IP，未发现则提示走服务器中转）。
+
+**8. 安卓图片缩略图**：发送端对图片消息本地生成长边 320px 缩略图（`ImageDescriptor` 解码尺寸后按比例缩放为 PNG），与原图用同一文件密钥单独加密上传（`FileOffer` 新增 `thumb_blob_id` 字段，加密自带随机 nonce）；接收端会话列表先用 `ensureThumbnail()` 拉取解密缩略图秒显，点开大图才经 `ensureCachedMedia()` 下载解密原图（全屏查看器先显示缩略图、原图就绪后热替换）。缩略图按 blobId 磁盘缓存于临时目录 `anysend_thumbs/`，加载 Future 按消息 id 记忆化避免重复请求。
+
+**其它**：退出登录（logout）现在同时清空本地消息与 `_msgIds`/预览缓存；`dart format` 全量通过。
+
+### P0 安全修复并入 1.1.7（2026-12-29，同批）
+
+按《安全与体验审查报告》4 项 P0 收口（K1/K6 已在 8 项批次内，此处补齐 A1/A2 与 Windows 半边），其中 A1 按阿蒙的要求调整：
+
+**A1 管理页重置密码不再硬编码 123456**：改为随机 12 位十六进制临时密码（两枚 UUIDv4 拼接截取，熵 48bit，仅作为用户下次登录的一次性口令）。哈希入库（`hash_password`）；明文暂存 `users.temp_password`（新列，v4.3 补列 / 全新库直接建表）。按阿蒙确认的妥协方案：**用户重新改密之前，管理页可以查看并复制该临时明文**——用户列表对存在临时密码的用户显示「临时密码」按钮（`GET /api/v1/admin/users/{id}/temp-password`，需管理会话，查看/复制动作记日志、明文不入日志），批量/单个重置的响应也一次性返回 `temp_passwords` 供弹窗汇总展示。用户改密成功（`change_password`）即 `set_temp_password(None)` 清除明文，恢复只存哈希。日志只记动作不落明文。
+
+**A2 网页模板存储型 XSS**：`esc()` 只转义 HTML 实体不含引号，而 `onclick="fn('${esc(device_name)}')"` 把用户可控的设备名/用户名内插进 JS 字符串，设备名含 `'` 或 `"` 即可在 admin/user 页注入执行。修复：admin.html 与 user.html 所有含用户可控数据的按钮统一改为 `data-*` 属性传参 + 文档级事件委托（`data-act` 分发），JS 字符串里不再出现任何内插的用户数据；新增 `escAttr()`（补转义 `"` 与 `'`）用于所有 data-* 属性值。管理页同时新增临时密码弹窗（`showDialog`）与批量重置结果汇总。
+
+**K1 收尾：恢复绑定不再复用旧 device_id**：`bind_device` 的「绑定 Token 恢复」分支此前调 `restore_device()` 原地复活旧 `device_id`，新绑定会继承旧设备的离线消息。现改为：同一 Token 恢复时，删除旧设备记录并清空其离线队列，按原设备名**创建全新 `device_id`**（事务内完成，保证同名唯一），旧设备 WS 若仍在立即踢下线。`db::restore_device()` 已无调用方，删除。另修复迁移顺序隐患：全新库（先 DROP 后建）时 v4 补列 `ALTER TABLE users` 会在 users 表不存在时崩溃，现对 v4/v4.2/v4.3 补列统一加 `users` 表存在性守卫，`pw_version`/`temp_password` 同时写入 CREATE TABLE。
+
+**K6 收尾：Windows Toast 点击路由**：`showIncomingNotification` 的 Windows 分支 `onClick` 此前仅移除通知自身；现闭包捕获 `conversationId`，点击后唤起主窗口（`showMainWindow()`）并经 `onNotificationTap` 路由到对应会话，与 Android payload 语义一致。

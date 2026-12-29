@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+
 import '../services/anysend_controller.dart';
+import '../utils/toast.dart';
 
 /// 入网唯一通道：从 /user 页生成并复制绑定 Token，粘贴到这里完成设备绑定。
 /// Token（JWT payload）内含服务地址，无需手填服务器地址；
@@ -22,11 +24,20 @@ class _SetupScreenState extends State<SetupScreen> {
   void initState() {
     super.initState();
     _tokenCtrl.addListener(_onTokenChanged);
+    // 设备被解绑/Token 失效被踢回此页时，说明原因
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final reason = widget.controller.forcedLogoutReason;
+      if (reason != null && mounted) {
+        widget.controller.forcedLogoutReason = null;
+        showAnysendToast(context, reason);
+      }
+    });
   }
 
   void _onTokenChanged() {
-    final server =
-        widget.controller.api.parseServerFromBindingToken(_tokenCtrl.text);
+    final server = widget.controller.api.parseServerFromBindingToken(
+      _tokenCtrl.text,
+    );
     if (server != _serverUrl) {
       setState(() => _serverUrl = server);
     }
@@ -38,9 +49,7 @@ class _SetupScreenState extends State<SetupScreen> {
       _error = null;
     });
     try {
-      await widget.controller.bindWithToken(
-        bindingToken: _tokenCtrl.text,
-      );
+      await widget.controller.bindWithToken(bindingToken: _tokenCtrl.text);
     } catch (e) {
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
     } finally {
@@ -72,23 +81,24 @@ class _SetupScreenState extends State<SetupScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Icon(Icons.swap_horizontal_circle_rounded,
-                        size: 56, color: cs.primary),
+                    Icon(
+                      Icons.swap_horizontal_circle_rounded,
+                      size: 56,
+                      color: cs.primary,
+                    ),
                     const SizedBox(height: 12),
                     Text(
                       'Anysend',
                       textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
+                      style: Theme.of(context).textTheme.headlineMedium
+                          ?.copyWith(fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 4),
                     Text(
                       '局域网直传 · 跨网加密 · 离线消息与文件 · 无 GMS 推送',
                       textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: cs.onSurfaceVariant,
-                          ),
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: cs.onSurfaceVariant),
                     ),
                     const SizedBox(height: 24),
                     TextField(
@@ -106,8 +116,11 @@ class _SetupScreenState extends State<SetupScreen> {
                         padding: const EdgeInsets.only(top: 8),
                         child: Row(
                           children: [
-                            Icon(Icons.dns_outlined,
-                                size: 16, color: cs.onSurfaceVariant),
+                            Icon(
+                              Icons.dns_outlined,
+                              size: 16,
+                              color: cs.onSurfaceVariant,
+                            ),
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(
@@ -145,9 +158,8 @@ class _SetupScreenState extends State<SetupScreen> {
                       '没有账号？在浏览器打开 /register 用邀请码注册，'
                       '再登录 /user 生成绑定 Token。',
                       textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: cs.onSurfaceVariant,
-                          ),
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: cs.onSurfaceVariant),
                     ),
                   ],
                 ),

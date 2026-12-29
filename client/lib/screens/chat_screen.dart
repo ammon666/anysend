@@ -51,6 +51,9 @@ class _ChatScreenState extends State<ChatScreen> {
   int _lastMsgCount = -1;
   bool _autoFollow = true;
 
+  /// 缩略图/原图加载 Future 缓存（key = 前缀+msgId），避免重建时重复发起
+  final Map<String, Future<String?>> _mediaFutureCache = {};
+
   /// 草稿自动保存：停止输入 400ms 后落盘，避免每次按键都写 SharedPreferences
   Timer? _draftTimer;
 
@@ -189,8 +192,17 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  /// 点击图片直接全屏预览。
-  void _openImageViewer(BuildContext context, String path) {
+  /// 点击图片直接全屏预览。有缩略图时先显示缩略图，原图在后台下载解密后热替换。
+  void _openImageViewer(BuildContext context, ChatMessage m, FileOffer offer) {
+    final c = widget.controller;
+    final thumbFuture = _mediaFutureCache.putIfAbsent(
+      't_${m.msgId}',
+      () => c.ensureThumbnail(m),
+    );
+    final fullFuture = _mediaFutureCache.putIfAbsent(
+      'f_${m.msgId}',
+      () => c.ensureCachedMedia(m),
+    );
     showDialog<void>(
       context: context,
       useSafeArea: false,
@@ -205,16 +217,76 @@ class _ChatScreenState extends State<ChatScreen> {
                 child: InteractiveViewer(
                   maxScale: 5,
                   child: Center(
-                    child: Image.file(
-                      File(path),
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => const Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Text(
-                          '无法加载图片',
-                          style: TextStyle(color: Colors.white70),
-                        ),
-                      ),
+                    // 有缩略图先秒显，原图就绪后无缝替换
+                    child: FutureBuilder<String?>(
+                      future: thumbFuture,
+                      builder: (ctx, tSnap) {
+                        final thumbPath = tSnap.data;
+                        if (tSnap.connectionState != ConnectionState.done ||
+                            thumbPath == null ||
+                            thumbPath.isEmpty) {
+                          return FutureBuilder<String?>(
+                            future: fullFuture,
+                            builder: (ctx, fSnap) {
+                              final fp = fSnap.data;
+                              if (fSnap.connectionState ==
+                                      ConnectionState.done &&
+                                  fp != null &&
+                                  fp.isNotEmpty) {
+                                return Image.file(
+                                  File(fp),
+                                  fit: BoxFit.contain,
+                                  errorBuilder: (_, _, _) =>
+                                      _viewerErrorWidget(),
+                                );
+                              }
+                              return const CircularProgressIndicator(
+                                strokeWidth: 2.4,
+                                color: Colors.white70,
+                              );
+                            },
+                          );
+                        }
+                        return FutureBuilder<String?>(
+                          future: fullFuture,
+                          builder: (ctx, fSnap) {
+                            final fp = fSnap.data;
+                            final loaded =
+                                fSnap.connectionState == ConnectionState.done &&
+                                fp != null &&
+                                fp.isNotEmpty;
+                            return Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                Image.file(
+                                  File(thumbPath),
+                                  fit: BoxFit.contain,
+                                  filterQuality: FilterQuality.medium,
+                                ),
+                                if (!loaded)
+                                  const Positioned(
+                                    bottom: 48,
+                                    child: SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.2,
+                                        color: Colors.white70,
+                                      ),
+                                    ),
+                                  ),
+                                if (loaded && fp != thumbPath)
+                                  Image.file(
+                                    File(fp),
+                                    fit: BoxFit.contain,
+                                    errorBuilder: (_, _, _) =>
+                                        _viewerErrorWidget(),
+                                  ),
+                              ],
+                            );
+                          },
+                        );
+                      },
                     ),
                   ),
                 ),
@@ -236,10 +308,15 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Widget _viewerErrorWidget() => const Padding(
+    padding: EdgeInsets.all(24),
+    child: Text('无法加载图片', style: TextStyle(color: Colors.white70)),
+  );
+
   /// 图片气泡：点击放大预览，右键 / 长按弹出「保存 / 取消」，点保存才写盘。
   Widget _buildImageTile(ChatMessage m, FileOffer offer, String path) {
     return GestureDetector(
-      onTap: () => _openImageViewer(context, path),
+      onTap: () => _openImageViewer(context, m, offer),
       onLongPress: () => _showImageActions(m, offer, path),
       onSecondaryTapDown: (_) => _showImageActions(m, offer, path),
       child: ClipRRect(
@@ -259,8 +336,30 @@ class _ChatScreenState extends State<ChatScreen> {
 
   /// 还没缓存到本地的图片：后台解密到临时目录，成功即显示缩略图。
   Widget _buildImagePending(ChatMessage m, FileOffer offer) {
+    // 缩略图优先：先解密小图秒显列表，点开大图才拉原图
+    final thumbFuture = _mediaFutureCache.putIfAbsent(
+      't_${m.msgId}',
+      () => widget.controller.ensureThumbnail(m),
+    );
     return FutureBuilder<String?>(
-      future: widget.controller.ensureCachedMedia(m),
+      future: thumbFuture,
+      builder: (ctx, tSnap) {
+        final thumbPath = tSnap.data;
+        if (thumbPath != null && thumbPath.isNotEmpty) {
+          return _buildImageTile(m, offer, thumbPath);
+        }
+        return _buildImagePendingFull(m, offer);
+      },
+    );
+  }
+
+  Widget _buildImagePendingFull(ChatMessage m, FileOffer offer) {
+    final fullFuture = _mediaFutureCache.putIfAbsent(
+      'f_${m.msgId}',
+      () => widget.controller.ensureCachedMedia(m),
+    );
+    return FutureBuilder<String?>(
+      future: fullFuture,
       builder: (ctx, snap) {
         if (snap.connectionState != ConnectionState.done) {
           return Container(
@@ -706,7 +805,8 @@ class _ChatScreenState extends State<ChatScreen> {
           }
         }
         // 停留在会话内时收到的新消息立刻算已读（否则列表角标会一直挂着）
-        if (!firstPlacement && widget.controller.unreadFor(widget.conversationId) > 0) {
+        if (!firstPlacement &&
+            widget.controller.unreadFor(widget.conversationId) > 0) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) {
               widget.controller.openConversation(widget.conversationId);
@@ -902,10 +1002,9 @@ class _ChatScreenState extends State<ChatScreen> {
               SelectableText('发送时间：$precise'),
               const SizedBox(height: 4),
               Text('传输方式：${m.mode.label} · 状态：${m.status}'),
-              if (widget.controller.deviceNameFor(
-                    m.fromDeviceId,
-                    m.fromDeviceName,
-                  ).isNotEmpty) ...[
+              if (widget.controller
+                  .deviceNameFor(m.fromDeviceId, m.fromDeviceName)
+                  .isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(
                   '发送设备：'
@@ -943,7 +1042,9 @@ class _ChatScreenState extends State<ChatScreen> {
     final deviceName = sameAccount
         ? ctl.deviceNameFor(m.fromDeviceId, m.fromDeviceName)
         : '';
-    final topLabel = deviceName.isEmpty ? senderName : '$senderName · $deviceName';
+    final topLabel = deviceName.isEmpty
+        ? senderName
+        : '$senderName · $deviceName';
     // 头像镜像：对方在左、自己在右，双方都显示
     final avatarUserId = mine
         ? (ctl.session?.userId ?? m.fromUserId)

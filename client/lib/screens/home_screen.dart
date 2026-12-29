@@ -1,4 +1,7 @@
+import 'dart:io' show Platform;
+
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
@@ -52,6 +55,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     widget.controller.addListener(_onControllerChanged);
+    widget.controller.onOpenConversationById = _openConversationById;
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkPendingFiles());
     WidgetsBinding.instance.addObserver(this);
     // 打开 App（含从桌面图标进入）= 历史通知不再需要，直接清空
@@ -81,6 +85,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _onControllerChanged() {
+    // 服务端吊销（网页解绑/管理页删除）后弹一次提示；此时已回到绑定页
+    final reason = widget.controller.forcedLogoutReason;
+    if (reason != null) {
+      widget.controller.forcedLogoutReason = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) showAnysendToast(context, reason);
+      });
+    }
     if (mounted) setState(() {});
     _checkPendingFiles();
   }
@@ -929,6 +941,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  bool get _isDesktop =>
+      !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+
+  /// 通知点击/系统路由：按会话 id 打开对应会话
+  void _openConversationById(String conversationId) {
+    final c = widget.controller;
+    if (c.session == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final entries = _conversationEntries(context, c, c.session!);
+      for (final e in entries) {
+        if (e.conversationId == conversationId) {
+          e.onTap();
+          return;
+        }
+      }
+    });
+  }
+
   Widget _buildConvRow(BuildContext context, _ConvEntry e) {
     final cs = Theme.of(context).colorScheme;
     final c = widget.controller;
@@ -945,6 +976,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         e.onTap();
       },
       onLongPress: () => _showConvMenu(context, e),
+      // 桌面端右键 = 长按菜单（左滑改为不启用，避免误拖常驻遮挡）
+      onSecondaryTapUp: (_) => _showConvMenu(context, e),
       child: Container(
         padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
         decoration: BoxDecoration(
@@ -1030,6 +1063,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return SwipeActionsRow(
       key: ValueKey('swipe_${e.conversationId}'),
       background: bg,
+      enabled: !_isDesktop,
       open: _swipeId == e.conversationId,
       onOpenChanged: (open) =>
           setState(() => _swipeId = open ? e.conversationId : null),

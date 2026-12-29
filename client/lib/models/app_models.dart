@@ -1,10 +1,4 @@
-enum TransportMode {
-  p2p,
-  lan,
-  onlineHub,
-  offlineQueued,
-  webhook,
-}
+enum TransportMode { p2p, lan, onlineHub, offlineQueued, webhook }
 
 extension TransportModeLabel on TransportMode {
   String get label {
@@ -57,38 +51,38 @@ class ClientSession {
   });
 
   Map<String, dynamic> toJson() => {
-        'serverUrl': serverUrl,
-        'userId': userId,
-        'username': username,
-        'displayName': displayName,
-        'role': role,
-        'deviceId': deviceId,
-        'deviceName': deviceName,
-        'platform': platform,
-        'deviceToken': deviceToken,
-        'publicKey': publicKey,
-        'privateKeySeed': privateKeySeed,
-        'relayUrl': relayUrl,
-        'ntfyPublicUrl': ntfyPublicUrl,
-        'ntfyTopic': ntfyTopic,
-      };
+    'serverUrl': serverUrl,
+    'userId': userId,
+    'username': username,
+    'displayName': displayName,
+    'role': role,
+    'deviceId': deviceId,
+    'deviceName': deviceName,
+    'platform': platform,
+    'deviceToken': deviceToken,
+    'publicKey': publicKey,
+    'privateKeySeed': privateKeySeed,
+    'relayUrl': relayUrl,
+    'ntfyPublicUrl': ntfyPublicUrl,
+    'ntfyTopic': ntfyTopic,
+  };
 
   factory ClientSession.fromJson(Map<String, dynamic> j) => ClientSession(
-        serverUrl: j['serverUrl'] as String,
-        userId: j['userId'] as String,
-        username: j['username'] as String,
-        displayName: j['displayName'] as String,
-        role: j['role'] as String? ?? 'member',
-        deviceId: j['deviceId'] as String,
-        deviceName: j['deviceName'] as String,
-        platform: j['platform'] as String,
-        deviceToken: j['deviceToken'] as String,
-        publicKey: j['publicKey'] as String,
-        privateKeySeed: j['privateKeySeed'] as String,
-        relayUrl: j['relayUrl'] as String? ?? '',
-        ntfyPublicUrl: j['ntfyPublicUrl'] as String? ?? '',
-        ntfyTopic: j['ntfyTopic'] as String? ?? '',
-      );
+    serverUrl: j['serverUrl'] as String,
+    userId: j['userId'] as String,
+    username: j['username'] as String,
+    displayName: j['displayName'] as String,
+    role: j['role'] as String? ?? 'member',
+    deviceId: j['deviceId'] as String,
+    deviceName: j['deviceName'] as String,
+    platform: j['platform'] as String,
+    deviceToken: j['deviceToken'] as String,
+    publicKey: j['publicKey'] as String,
+    privateKeySeed: j['privateKeySeed'] as String,
+    relayUrl: j['relayUrl'] as String? ?? '',
+    ntfyPublicUrl: j['ntfyPublicUrl'] as String? ?? '',
+    ntfyTopic: j['ntfyTopic'] as String? ?? '',
+  );
 }
 
 class DeviceInfo {
@@ -113,28 +107,28 @@ class DeviceInfo {
   });
 
   factory DeviceInfo.fromJson(Map<String, dynamic> j) => DeviceInfo(
-        deviceId: j['device_id'] as String,
-        userId: j['user_id'] as String,
-        deviceName: j['device_name'] as String,
-        platform: j['platform'] as String? ?? 'unknown',
-        publicKey: j['public_key'] as String? ?? '',
-        irohEndpointId: (j['iroh_endpoint_id'] as String?)?.trim().isEmpty ?? true
-            ? null
-            : (j['iroh_endpoint_id'] as String).trim(),
-        lastSeenAt: (j['last_seen_at'] as num?)?.toInt() ?? 0,
-        online: j['online'] as bool? ?? false,
-      );
+    deviceId: j['device_id'] as String,
+    userId: j['user_id'] as String,
+    deviceName: j['device_name'] as String,
+    platform: j['platform'] as String? ?? 'unknown',
+    publicKey: j['public_key'] as String? ?? '',
+    irohEndpointId: (j['iroh_endpoint_id'] as String?)?.trim().isEmpty ?? true
+        ? null
+        : (j['iroh_endpoint_id'] as String).trim(),
+    lastSeenAt: (j['last_seen_at'] as num?)?.toInt() ?? 0,
+    online: j['online'] as bool? ?? false,
+  );
 
   Map<String, dynamic> toJson() => {
-        'device_id': deviceId,
-        'user_id': userId,
-        'device_name': deviceName,
-        'platform': platform,
-        'public_key': publicKey,
-        'iroh_endpoint_id': irohEndpointId,
-        'last_seen_at': lastSeenAt,
-        'online': online,
-      };
+    'device_id': deviceId,
+    'user_id': userId,
+    'device_name': deviceName,
+    'platform': platform,
+    'public_key': publicKey,
+    'iroh_endpoint_id': irohEndpointId,
+    'last_seen_at': lastSeenAt,
+    'online': online,
+  };
 }
 
 class DirectoryUser {
@@ -157,26 +151,26 @@ class DirectoryUser {
   });
 
   factory DirectoryUser.fromJson(Map<String, dynamic> j) => DirectoryUser(
-        userId: j['user_id'] as String,
-        username: j['username'] as String,
-        displayName: j['display_name'] as String,
-        role: j['role'] as String? ?? 'member',
-        online: j['online'] as bool? ?? false,
-        avatarVersion: (j['avatar_version'] as num?)?.toInt() ?? 0,
-        devices: (j['devices'] as List<dynamic>? ?? const [])
-            .map((e) => DeviceInfo.fromJson(e as Map<String, dynamic>))
-            .toList(),
-      );
+    userId: j['user_id'] as String,
+    username: j['username'] as String,
+    displayName: j['display_name'] as String,
+    role: j['role'] as String? ?? 'member',
+    online: j['online'] as bool? ?? false,
+    avatarVersion: (j['avatar_version'] as num?)?.toInt() ?? 0,
+    devices: (j['devices'] as List<dynamic>? ?? const [])
+        .map((e) => DeviceInfo.fromJson(e as Map<String, dynamic>))
+        .toList(),
+  );
 
   Map<String, dynamic> toJson() => {
-        'user_id': userId,
-        'username': username,
-        'display_name': displayName,
-        'role': role,
-        'online': online,
-        'avatar_version': avatarVersion,
-        'devices': devices.map((d) => d.toJson()).toList(),
-      };
+    'user_id': userId,
+    'username': username,
+    'display_name': displayName,
+    'role': role,
+    'online': online,
+    'avatar_version': avatarVersion,
+    'devices': devices.map((d) => d.toJson()).toList(),
+  };
 }
 
 class GroupInfo {
@@ -193,20 +187,20 @@ class GroupInfo {
   });
 
   factory GroupInfo.fromJson(Map<String, dynamic> j) => GroupInfo(
-        groupId: j['group_id'] as String,
-        name: j['name'] as String,
-        createdBy: j['created_by'] as String? ?? '',
-        memberUserIds: (j['member_user_ids'] as List<dynamic>? ?? const [])
-            .map((e) => e as String)
-            .toList(),
-      );
+    groupId: j['group_id'] as String,
+    name: j['name'] as String,
+    createdBy: j['created_by'] as String? ?? '',
+    memberUserIds: (j['member_user_ids'] as List<dynamic>? ?? const [])
+        .map((e) => e as String)
+        .toList(),
+  );
 
   Map<String, dynamic> toJson() => {
-        'group_id': groupId,
-        'name': name,
-        'created_by': createdBy,
-        'member_user_ids': memberUserIds,
-      };
+    'group_id': groupId,
+    'name': name,
+    'created_by': createdBy,
+    'member_user_ids': memberUserIds,
+  };
 }
 
 class LanPeer {
@@ -235,9 +229,14 @@ class FileOffer {
   final String fileName;
   final int fileSize;
   final String sha256;
+
   /// 若为 offline 则从 Hub 下载 blobId 并用 fileKey 解密
   final String? blobId;
+
+  /// 缩略图 blob（同一文件密钥加密，最长边 320px）；旧消息/发送失败时为 null
+  final String? thumbBlobId;
   final String? fileKeyBase64;
+
   /// 若为 lan 则已在局域网直接写入本地路径
   final String? localPath;
 
@@ -246,27 +245,30 @@ class FileOffer {
     required this.fileSize,
     required this.sha256,
     this.blobId,
+    this.thumbBlobId,
     this.fileKeyBase64,
     this.localPath,
   });
 
   Map<String, dynamic> toJson() => {
-        'file_name': fileName,
-        'file_size': fileSize,
-        'sha256': sha256,
-        if (blobId != null) 'blob_id': blobId,
-        if (fileKeyBase64 != null) 'file_key': fileKeyBase64,
-        if (localPath != null) 'local_path': localPath,
-      };
+    'file_name': fileName,
+    'file_size': fileSize,
+    'sha256': sha256,
+    if (blobId != null) 'blob_id': blobId,
+    if (thumbBlobId != null) 'thumb_blob_id': thumbBlobId,
+    if (fileKeyBase64 != null) 'file_key': fileKeyBase64,
+    if (localPath != null) 'local_path': localPath,
+  };
 
   factory FileOffer.fromJson(Map<String, dynamic> j) => FileOffer(
-        fileName: j['file_name'] as String? ?? 'file',
-        fileSize: (j['file_size'] as num?)?.toInt() ?? 0,
-        sha256: j['sha256'] as String? ?? '',
-        blobId: j['blob_id'] as String?,
-        fileKeyBase64: j['file_key'] as String?,
-        localPath: j['local_path'] as String?,
-      );
+    fileName: j['file_name'] as String? ?? 'file',
+    fileSize: (j['file_size'] as num?)?.toInt() ?? 0,
+    sha256: j['sha256'] as String? ?? '',
+    blobId: j['blob_id'] as String?,
+    thumbBlobId: j['thumb_blob_id'] as String?,
+    fileKeyBase64: j['file_key'] as String?,
+    localPath: j['local_path'] as String?,
+  );
 }
 
 class ChatMessage {
@@ -275,6 +277,7 @@ class ChatMessage {
   final String fromUserId;
   final String fromDeviceId;
   final String fromDisplayName;
+
   /// 发送方设备名（同账号多设备区分来源；旧消息可能为空，按设备 id 反查）
   final String fromDeviceName;
   final bool isMine;
@@ -282,7 +285,8 @@ class ChatMessage {
   final String text;
   final FileOffer? fileOffer;
   final TransportMode mode;
-  final String status; // "sending" | "sent" | "queued_offline" | "failed" | "received"
+  final String
+  status; // "sending" | "sent" | "queued_offline" | "failed" | "received"
   final int createdAt; // unix seconds
 
   const ChatMessage({
@@ -305,59 +309,58 @@ class ChatMessage {
     TransportMode? mode,
     String? status,
     FileOffer? fileOffer,
-  }) =>
-      ChatMessage(
-        msgId: msgId,
-        conversationId: conversationId,
-        fromUserId: fromUserId,
-        fromDeviceId: fromDeviceId,
-        fromDisplayName: fromDisplayName,
-        fromDeviceName: fromDeviceName,
-        isMine: isMine,
-        msgType: msgType,
-        text: text,
-        fileOffer: fileOffer ?? this.fileOffer,
-        mode: mode ?? this.mode,
-        status: status ?? this.status,
-        createdAt: createdAt,
-      );
+  }) => ChatMessage(
+    msgId: msgId,
+    conversationId: conversationId,
+    fromUserId: fromUserId,
+    fromDeviceId: fromDeviceId,
+    fromDisplayName: fromDisplayName,
+    fromDeviceName: fromDeviceName,
+    isMine: isMine,
+    msgType: msgType,
+    text: text,
+    fileOffer: fileOffer ?? this.fileOffer,
+    mode: mode ?? this.mode,
+    status: status ?? this.status,
+    createdAt: createdAt,
+  );
 
   Map<String, dynamic> toJson() => {
-        'msgId': msgId,
-        'conversationId': conversationId,
-        'fromUserId': fromUserId,
-        'fromDeviceId': fromDeviceId,
-        'fromDisplayName': fromDisplayName,
-        'fromDeviceName': fromDeviceName,
-        'isMine': isMine,
-        'msgType': msgType,
-        'text': text,
-        if (fileOffer != null) 'fileOffer': fileOffer!.toJson(),
-        'mode': mode.name,
-        'status': status,
-        'createdAt': createdAt,
-      };
+    'msgId': msgId,
+    'conversationId': conversationId,
+    'fromUserId': fromUserId,
+    'fromDeviceId': fromDeviceId,
+    'fromDisplayName': fromDisplayName,
+    'fromDeviceName': fromDeviceName,
+    'isMine': isMine,
+    'msgType': msgType,
+    'text': text,
+    if (fileOffer != null) 'fileOffer': fileOffer!.toJson(),
+    'mode': mode.name,
+    'status': status,
+    'createdAt': createdAt,
+  };
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
-        msgId: j['msgId'] as String,
-        conversationId: j['conversationId'] as String,
-        fromUserId: j['fromUserId'] as String,
-        fromDeviceId: j['fromDeviceId'] as String,
-        fromDisplayName: j['fromDisplayName'] as String? ?? '',
-        fromDeviceName: j['fromDeviceName'] as String? ?? '',
-        isMine: j['isMine'] as bool? ?? false,
-        msgType: j['msgType'] as String? ?? 'text',
-        text: j['text'] as String? ?? '',
-        fileOffer: j['fileOffer'] != null
-            ? FileOffer.fromJson(j['fileOffer'] as Map<String, dynamic>)
-            : null,
-        mode: TransportMode.values.firstWhere(
-          (e) => e.name == j['mode'],
-          orElse: () => TransportMode.onlineHub,
-        ),
-        status: j['status'] as String? ?? 'received',
-        createdAt: (j['createdAt'] as num?)?.toInt() ?? 0,
-      );
+    msgId: j['msgId'] as String,
+    conversationId: j['conversationId'] as String,
+    fromUserId: j['fromUserId'] as String,
+    fromDeviceId: j['fromDeviceId'] as String,
+    fromDisplayName: j['fromDisplayName'] as String? ?? '',
+    fromDeviceName: j['fromDeviceName'] as String? ?? '',
+    isMine: j['isMine'] as bool? ?? false,
+    msgType: j['msgType'] as String? ?? 'text',
+    text: j['text'] as String? ?? '',
+    fileOffer: j['fileOffer'] != null
+        ? FileOffer.fromJson(j['fileOffer'] as Map<String, dynamic>)
+        : null,
+    mode: TransportMode.values.firstWhere(
+      (e) => e.name == j['mode'],
+      orElse: () => TransportMode.onlineHub,
+    ),
+    status: j['status'] as String? ?? 'received',
+    createdAt: (j['createdAt'] as num?)?.toInt() ?? 0,
+  );
 }
 
 class WebhookEndpoint {
@@ -378,13 +381,13 @@ class WebhookEndpoint {
   });
 
   factory WebhookEndpoint.fromJson(Map<String, dynamic> j) => WebhookEndpoint(
-        webhookId: j['webhook_id'] as String,
-        name: j['name'] as String,
-        secret: j['secret'] as String,
-        targetType: j['target_type'] as String,
-        targetId: j['target_id'] as String? ?? '',
-        invokeUrl: j['invoke_url'] as String? ?? '',
-      );
+    webhookId: j['webhook_id'] as String,
+    name: j['name'] as String,
+    secret: j['secret'] as String,
+    targetType: j['target_type'] as String,
+    targetId: j['target_id'] as String? ?? '',
+    invokeUrl: j['invoke_url'] as String? ?? '',
+  );
 }
 
 // ------------------------- 消息搜索（Phase 2） -------------------------

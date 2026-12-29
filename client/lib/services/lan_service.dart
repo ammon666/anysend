@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+
 import '../models/app_models.dart';
 
 /// 局域网自动发现 (UDP 53318) + 内嵌 HTTP 直传服务
@@ -19,9 +21,13 @@ class LanService {
   final Map<String, LanPeer> peers = {};
   int? _httpPort;
 
+  /// 诊断信息：最近一次信标的目标地址数（含定向广播），0 = 未发出
+  int lastBeaconTargetCount = 0;
+  DateTime? lastBeaconAt;
+
   void Function(Map<String, dynamic> messageJson)? onDirectMessage;
   void Function(String fileName, String savedPath, Map<String, String> meta)?
-      onDirectFileReceived;
+  onDirectFileReceived;
   void Function()? onPeersChanged;
 
   Future<void> start(ClientSession session) async {
@@ -67,7 +73,7 @@ class LanService {
     }
   }
 
-  void _sendBeacon(ClientSession session) {
+  Future<void> _sendBeacon(ClientSession session) async {
     if (_udpSocket == null || _httpPort == null) return;
     final payload = jsonEncode({
       'magic': 'anysend-lan-v1',
@@ -78,9 +84,34 @@ class LanService {
       'public_key': session.publicKey,
     });
     final data = utf8.encode(payload);
+
+    // 关键修复：除了受限广播 255.255.255.255，还要对本机每个网卡的
+    // 子网定向广播地址各发一份（系统已算好，如 192.168.5.255）。开着 VPN /
+    // 虚拟网卡时，受限广播通常从默认路由（VPN 隧道）出去，局域网里根本收
+    // 不到；定向广播命中各网段的直连路由，不会被 VPN 默认路由吞掉。
+    final targets = <String>{'255.255.255.255'};
     try {
-      _udpSocket!.send(data, InternetAddress('255.255.255.255'), discoveryPort);
+      final ifs = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      for (final itf in ifs) {
+        for (final a in itf.addresses) {
+          final bc = a.broadcast?.address;
+          if (bc != null && bc != '255.255.255.255') targets.add(bc);
+        }
+      }
     } catch (_) {}
+
+    var sent = 0;
+    for (final t in targets) {
+      try {
+        final n = _udpSocket!.send(data, InternetAddress(t), discoveryPort);
+        if (n > 0) sent++;
+      } catch (_) {}
+    }
+    lastBeaconTargetCount = sent;
+    lastBeaconAt = DateTime.now();
   }
 
   void _handleUdpPacket(Datagram dg, ClientSession session) {
@@ -167,7 +198,8 @@ class LanService {
         req.response.write('{"ok":true}');
       } else if (req.method == 'POST' && req.uri.path == '/lan/file') {
         final fileName =
-            req.uri.queryParameters['name'] ?? 'file_${DateTime.now().millisecondsSinceEpoch}';
+            req.uri.queryParameters['name'] ??
+            'file_${DateTime.now().millisecondsSinceEpoch}';
         final safeName = p.basename(fileName);
         final dir = await getApplicationDocumentsDirectory();
         final saveDir = Directory(p.join(dir.path, 'Anysend'));

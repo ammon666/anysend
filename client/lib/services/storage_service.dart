@@ -53,6 +53,12 @@ class StorageService implements AvatarPersist {
     }
   }
 
+  /// 强制登出/重新绑定时清空本地消息历史（新绑定视为全新设备）
+  Future<void> clearMessages() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_kMessages);
+  }
+
   Future<void> saveMessages(List<ChatMessage> messages) async {
     final prefs = await SharedPreferences.getInstance();
     // 仅保留最近 500 条防止 SharedPreferences 过大（后续可迁移至 SQLite/Drift）

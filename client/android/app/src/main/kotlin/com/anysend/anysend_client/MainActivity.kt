@@ -30,7 +30,34 @@ class MainActivity : FlutterActivity(), MethodChannel.MethodCallHandler {
                 result.success(true)
             }
             "installApk" -> installApk(call.argument<String>("path"), result)
+            "isIgnoringBatteryOptimizations" -> result.success(isIgnoringBattery())
+            "requestIgnoreBatteryOptimizations" -> result.success(requestIgnoreBatteryOptimization())
             else -> result.notImplemented()
+        }
+    }
+
+    private fun isIgnoringBattery(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+            pm.isIgnoringBatteryOptimizations(packageName)
+        } else {
+            true
+        }
+    }
+
+    private fun requestIgnoreBatteryOptimization(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val intent = Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+            }
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 

@@ -16,7 +16,12 @@ class SwipeActionsRow extends StatefulWidget {
     required this.background,
     required this.open,
     required this.onOpenChanged,
+    this.enabled = true,
   });
+
+  /// 桌面端置为 false：鼠标滚轮横向滚动/误拖会永久展开按钮组挡住内容，
+  /// 桌面改用右键/长按菜单代替左滑。
+  final bool enabled;
 
   final List<Widget> actions;
   final Widget child;
@@ -54,6 +59,7 @@ class _SwipeActionsRowState extends State<SwipeActionsRow> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
     final shift = _dx < 0 ? 0.0 : (_dx > _maxDx ? _maxDx : _dx);
     return GestureDetector(
       behavior: HitTestBehavior.translucent,

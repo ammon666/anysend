@@ -25,6 +25,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _winContextRegistered = false;
+  bool? _fwOk; // Windows 防火墙放行状态（null = 查询中）
+  bool _fwBusy = false;
   String? _webhookTestId;
 
   @override
@@ -32,6 +34,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     widget.controller.refreshWebhooks();
     _loadWinStatus();
+    _loadFirewallStatus();
+  }
+
+  Future<void> _loadFirewallStatus() async {
+    final ok = await WindowsIntegrationService.hasLanFirewallRule();
+    if (mounted) setState(() => _fwOk = ok);
+  }
+
+  Future<void> _addFirewallRule() async {
+    if (_fwBusy) return;
+    setState(() => _fwBusy = true);
+    final ok = await WindowsIntegrationService.addLanFirewallRule();
+    if (!mounted) return;
+    setState(() {
+      _fwBusy = false;
+      _fwOk = ok;
+    });
+    showAnysendToast(
+      context,
+      ok ? '已添加防火墙放行规则，局域网直连可用' : '未能添加防火墙规则：请在弹出的 UAC 窗口点「是」，或手动放行本程序',
+    );
   }
 
   /// 用接收地址真推一条测试消息：通了就说明「服务端入库 + 通知下发」整条链路可用
@@ -296,6 +319,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     SelectableText('用户名：@${s.username}（${s.userId}）'),
                     SelectableText('设备名：${s.deviceName}（${s.deviceId}）'),
                     SelectableText('Hub 地址：${s.serverUrl}'),
+                    SelectableText('局域网直连：${c.lanStatusSummary()}'),
+                    if (Platform.isWindows) ...[
+                      const SizedBox(height: 8),
+                      if (_fwOk != false)
+                        Text(
+                          _fwOk == null
+                              ? '防火墙状态检查中…'
+                              : '防火墙：已放行 Anysend 入站（局域网直连正常）',
+                          style: const TextStyle(fontSize: 12),
+                        )
+                      else
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                '防火墙未放行本程序，局域网直连可能收不到广播',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                            FilledButton.tonalIcon(
+                              onPressed: _fwBusy ? null : _addFirewallRule,
+                              icon: _fwBusy
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.shield_outlined, size: 16),
+                              label: const Text('放行（需管理员确认）'),
+                            ),
+                          ],
+                        ),
+                    ],
                   ],
                 ),
               ),
@@ -487,6 +545,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                               );
                             }
+                          },
+                        ),
+                      if (Platform.isAndroid)
+                        FutureBuilder<bool>(
+                          future: shell.isIgnoringBatteryOptimizations(),
+                          builder: (ctx, snap) {
+                            final ok = snap.data == true;
+                            return ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('锁屏保持提醒（电池优化白名单）'),
+                              subtitle: Text(
+                                ok
+                                    ? '已加入白名单，锁屏/省电时也能收到消息提醒'
+                                    : '未加入白名单：锁屏省电时通知可能被系统延迟或丢弃',
+                              ),
+                              trailing: ok
+                                  ? const Icon(
+                                      Icons.check_circle_rounded,
+                                      color: Colors.green,
+                                    )
+                                  : FilledButton.tonal(
+                                      onPressed: () async {
+                                        await shell
+                                            .requestIgnoreBatteryOptimizations();
+                                        if (ctx.mounted) setState(() {});
+                                      },
+                                      child: const Text('去设置'),
+                                    ),
+                            );
                           },
                         ),
                     ],

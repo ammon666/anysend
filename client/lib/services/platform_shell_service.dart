@@ -10,8 +10,10 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart'
+    hide NotificationVisibility;
 import 'package:local_notifier/local_notifier.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -106,6 +108,9 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
 
   /// 外部文本（如浏览器分享网址）进来时的回调，由 controller 接管入队发送。
   void Function(String text)? onIncomingText;
+
+  /// 通知点击回调：payload 携带会话 id，冷启/热启都路由到对应会话。
+  void Function(String conversationId)? onNotificationTap;
 
   /// 托盘「退出」时先执行（断开 WS、清理通知），带超时保护。
   Future<void> Function()? onBeforeQuit;
@@ -614,6 +619,12 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
         settings: const InitializationSettings(
           android: AndroidInitializationSettings('@mipmap/ic_launcher'),
         ),
+        onDidReceiveNotificationResponse: (resp) {
+          final pl = resp.payload;
+          if (pl != null && pl.isNotEmpty) {
+            onNotificationTap?.call(pl);
+          }
+        },
       );
       await _localNotifications
           .resolvePlatformSpecificImplementation<
@@ -621,6 +632,16 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
           >()
           ?.requestNotificationsPermission();
       _androidNotificationsReady = true;
+
+      // 冷启路由：从通知点击启动 App 时直接进入对应会话
+      final launch = await _localNotifications
+          .getNotificationAppLaunchDetails();
+      final pl = launch?.notificationResponse?.payload;
+      if (launch?.didNotificationLaunchApp == true &&
+          pl != null &&
+          pl.isNotEmpty) {
+        onNotificationTap?.call(pl);
+      }
     } catch (e) {
       debugPrint('android notification init failed: $e');
     }
@@ -722,6 +743,38 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   }
 
   // ---------------------------------------------------------------------------
+  // Android 电池优化白名单（锁屏保活的关键一步）
+  // ---------------------------------------------------------------------------
+
+  static const MethodChannel _updaterChannel = MethodChannel('anysend/updater');
+
+  /// 是否已在电池优化白名单（非 Android 或查询失败返回 true，避免误报）
+  Future<bool> isIgnoringBatteryOptimizations() async {
+    if (!_isAndroid) return true;
+    try {
+      return await _updaterChannel.invokeMethod<bool>(
+            'isIgnoringBatteryOptimizations',
+          ) ==
+          true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 弹出系统「忽略电池优化」授权对话框（部分国产 ROM 还需用户在设置里开自启动）
+  Future<bool> requestIgnoreBatteryOptimizations() async {
+    if (!_isAndroid) return false;
+    try {
+      return await _updaterChannel.invokeMethod<bool>(
+            'requestIgnoreBatteryOptimizations',
+          ) ==
+          true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // 通知
   // ---------------------------------------------------------------------------
 
@@ -742,7 +795,15 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
         if (_openNotifications.length > 12) {
           _openNotifications.removeAt(0);
         }
-        n.onClick = () => _openNotifications.remove(n);
+        // K6：Windows Toast 点击也路由到对应会话（同 Android payload 语义）
+        final conv = conversationId;
+        n.onClick = () {
+          _openNotifications.remove(n);
+          if (conv.isNotEmpty) {
+            unawaited(showMainWindow());
+            onNotificationTap?.call(conv);
+          }
+        };
         await n.show();
       } catch (_) {}
       return;
@@ -762,6 +823,9 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
               channelDescription: '收到新消息时的系统通知',
               importance: Importance.high,
               priority: Priority.high,
+              // 锁屏可见 + 响铃横幅，锁屏也能收到提醒
+              visibility: NotificationVisibility.public,
+              category: AndroidNotificationCategory.message,
               // 按会话分组：channel 默认 channelShowBadge=true，
               // 读完一个会话取消该组通知，启动器角标跟着减
               groupKey: conversationId.isEmpty
@@ -770,6 +834,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
               setAsGroupSummary: false,
             ),
           ),
+          payload: conversationId.isEmpty ? null : conversationId,
         );
         if (conversationId.isNotEmpty) {
           _androidNotifyIds.putIfAbsent(conversationId, () => <int>[]).add(nid);

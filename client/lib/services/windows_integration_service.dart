@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:http/http.dart' as http;
 
 /// Windows 集成：右键菜单（二级子菜单「发送给自己 / 发送给…」）、「发送到」子菜单，
@@ -13,13 +14,18 @@ class WindowsIntegrationService {
 
   /// 经典右键菜单二级子菜单：父项不带 command，子项各带 command
   static const String _regParent = r'HKCU\Software\Classes\*\shell\Anysend';
-  static const String _regSelf = r'HKCU\Software\Classes\*\shell\Anysend\SendSelf';
-  static const String _regSelfCmd = r'HKCU\Software\Classes\*\shell\Anysend\SendSelf\command';
-  static const String _regPick = r'HKCU\Software\Classes\*\shell\Anysend\SendPick';
-  static const String _regPickCmd = r'HKCU\Software\Classes\*\shell\Anysend\SendPick\command';
+  static const String _regSelf =
+      r'HKCU\Software\Classes\*\shell\Anysend\SendSelf';
+  static const String _regSelfCmd =
+      r'HKCU\Software\Classes\*\shell\Anysend\SendSelf\command';
+  static const String _regPick =
+      r'HKCU\Software\Classes\*\shell\Anysend\SendPick';
+  static const String _regPickCmd =
+      r'HKCU\Software\Classes\*\shell\Anysend\SendPick\command';
 
   /// 旧版单层菜单遗留
-  static const String _regLegacyCmd = r'HKCU\Software\Classes\*\shell\Anysend\command';
+  static const String _regLegacyCmd =
+      r'HKCU\Software\Classes\*\shell\Anysend\command';
 
   HttpServer? _ipcServer;
 
@@ -84,6 +90,51 @@ class WindowsIntegrationService {
     _ipcServer = null;
   }
 
+  /// 局域网直连防火墙放行规则名（ASCII，避免编码问题）
+  static const String _fwRuleName = 'AnysendLAN';
+
+  /// 检测是否已添加 Anysend 入站放行规则（局域网直连必需）
+  static Future<bool> hasLanFirewallRule() async {
+    if (!Platform.isWindows) return false;
+    try {
+      final res = await Process.run('netsh', [
+        'advfirewall',
+        'firewall',
+        'show',
+        'rule',
+        'name=$_fwRuleName',
+      ]);
+      return res.exitCode == 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 添加入站放行规则。per-user 安装器没有管理员权限，无法在安装时写防火墙，
+  /// 因此这里弹 UAC 提权执行 netsh（用户点「是」一次即可，规则永久生效）。
+  static Future<bool> addLanFirewallRule() async {
+    if (!Platform.isWindows) return false;
+    final exe = Platform.resolvedExecutable.replaceAll('"', '');
+    final inner =
+        'netsh advfirewall firewall add rule name="$_fwRuleName" dir=in '
+        'action=allow program="$exe" enable=yes profile=any';
+    try {
+      final res = await Process.run('powershell', [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        "Start-Process cmd -ArgumentList '/c $inner' -Verb RunAs -Wait",
+      ]);
+      if (res.exitCode != 0) return false;
+      // Start-Process -Wait 只等 cmd 拉起，netsh 写规则是异步的，稍候复查
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      return await hasLanFirewallRule();
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<bool> isRegistered() async {
     if (!Platform.isWindows) return false;
     final res = await Process.run('reg', ['query', _regSelfCmd]);
@@ -101,20 +152,77 @@ class WindowsIntegrationService {
     final icon = '"$exe",0';
 
     // 1) 父项只有标签与图标、没有 command -> 资源管理器渲染为二级子菜单
-    await _reg(['add', _regParent, '/ve', '/t', 'REG_SZ', '/d', '发送到 Anysend', '/f']);
-    await _reg(['add', _regParent, '/v', 'Icon', '/t', 'REG_SZ', '/d', icon, '/f']);
+    await _reg([
+      'add',
+      _regParent,
+      '/ve',
+      '/t',
+      'REG_SZ',
+      '/d',
+      '发送到 Anysend',
+      '/f',
+    ]);
+    await _reg([
+      'add',
+      _regParent,
+      '/v',
+      'Icon',
+      '/t',
+      'REG_SZ',
+      '/d',
+      icon,
+      '/f',
+    ]);
     // 清掉旧的单层命令，避免父项变成可直接点击的叶子项
     await _reg(['delete', _regLegacyCmd, '/f']);
 
     // 2) 子项：发送给自己（不弹选择框）
     await _reg(['add', _regSelf, '/ve', '/t', 'REG_SZ', '/d', '发送给自己', '/f']);
-    await _reg(['add', _regSelf, '/v', 'Icon', '/t', 'REG_SZ', '/d', icon, '/f']);
-    await _reg(['add', _regSelfCmd, '/ve', '/t', 'REG_SZ', '/d', '"$exe" $argSelf "%1"', '/f']);
+    await _reg([
+      'add',
+      _regSelf,
+      '/v',
+      'Icon',
+      '/t',
+      'REG_SZ',
+      '/d',
+      icon,
+      '/f',
+    ]);
+    await _reg([
+      'add',
+      _regSelfCmd,
+      '/ve',
+      '/t',
+      'REG_SZ',
+      '/d',
+      '"$exe" $argSelf "%1"',
+      '/f',
+    ]);
 
     // 3) 子项：发送给…（弹联系人选择窗）
     await _reg(['add', _regPick, '/ve', '/t', 'REG_SZ', '/d', '发送给…', '/f']);
-    await _reg(['add', _regPick, '/v', 'Icon', '/t', 'REG_SZ', '/d', icon, '/f']);
-    await _reg(['add', _regPickCmd, '/ve', '/t', 'REG_SZ', '/d', '"$exe" $argPick "%1"', '/f']);
+    await _reg([
+      'add',
+      _regPick,
+      '/v',
+      'Icon',
+      '/t',
+      'REG_SZ',
+      '/d',
+      icon,
+      '/f',
+    ]);
+    await _reg([
+      'add',
+      _regPickCmd,
+      '/ve',
+      '/t',
+      'REG_SZ',
+      '/d',
+      '"$exe" $argPick "%1"',
+      '/f',
+    ]);
 
     // 4) 「发送到」目录同样做成二级：SendTo\Anysend\ 下放两个快捷方式
     final escapedExe = exe.replaceAll("'", "''");
@@ -137,10 +245,13 @@ New-Lnk '发送给自己' '__EXE__' '--send-self'
 New-Lnk '发送给…' '__EXE__' '--send-pick'
 ''';
     final psScript = psTemplate.replaceAll('__EXE__', escapedExe);
-    await Process.run(
-      'powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
-    );
+    await Process.run('powershell', [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      psScript,
+    ]);
   }
 
   static Future<void> unregisterContextMenu() async {
@@ -153,9 +264,12 @@ if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
 $old = Join-Path $sendTo 'Anysend.lnk'
 if (Test-Path $old) { Remove-Item $old -Force }
 ''';
-    await Process.run(
-      'powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
-    );
+    await Process.run('powershell', [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      psScript,
+    ]);
   }
 }
