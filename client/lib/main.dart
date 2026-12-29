@@ -53,9 +53,23 @@ final GlobalKey<NavigatorState> rootNavKey = GlobalKey<NavigatorState>();
 class _AnysendAppState extends State<AnysendApp> {
   final AnysendController _controller = AnysendController();
 
+  /// 只跟随「主题模式」这一个字段变化重建 MaterialApp，
+  /// 避免把整个 App 挂到 controller 的监听上。
+  ThemeMode _themeMode = ThemeMode.system;
+
+  void _syncThemeMode() {
+    final next = switch (_controller.themeMode) {
+      'light' => ThemeMode.light,
+      'dark' => ThemeMode.dark,
+      _ => ThemeMode.system,
+    };
+    if (next != _themeMode) setState(() => _themeMode = next);
+  }
+
   @override
   void initState() {
     super.initState();
+    _controller.addListener(_syncThemeMode);
     _controller
         .init(
           initialFilePaths: widget.initialFilePaths,
@@ -75,6 +89,7 @@ class _AnysendAppState extends State<AnysendApp> {
 
   @override
   void dispose() {
+    _controller.removeListener(_syncThemeMode);
     _controller.dispose();
     super.dispose();
   }
@@ -85,6 +100,7 @@ class _AnysendAppState extends State<AnysendApp> {
       navigatorKey: rootNavKey,
       title: 'Anysend',
       debugShowCheckedModeBanner: false,
+      themeMode: _themeMode,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2563EB)),
         useMaterial3: true,

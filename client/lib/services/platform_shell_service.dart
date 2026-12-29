@@ -259,22 +259,40 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     appForeground = false;
   }
 
-  /// 收到新消息时调用：窗口不在前台则任务栏闪烁并叠加托盘未读角标。
+  /// 收到新消息时调用：窗口不在前台则任务栏闪烁。
+  /// 未读数字不再自增，统一由 [syncUnreadBadge] 按真实未读总量刷新，
+  /// 这样「进入会话读完」时角标会往下减。
   void notifyIncomingUnread() {
     if (!_isDesktopWindows) return;
     if (_isWindowFocused) return;
-    unreadCount++;
     _flashTaskbar();
-    unawaited(_updateTrayBadge());
   }
 
+  /// 由 controller 同步未读总量：Windows 刷新托盘角标，
+  /// Android/iOS 尽力刷新应用图标角标（启动器支持才可见）。
+  void syncUnreadBadge(int total) {
+    final safe = total < 0 ? 0 : total;
+    if (_isDesktopWindows) {
+      if (safe == unreadCount && !_badgeActive) return;
+      unreadCount = safe;
+      unawaited(_updateTrayBadge());
+      return;
+    }
+    if (_isAndroid) {
+      // Android 的图标角标由「带 badge 的活跃通知条数」推导：
+      // 进入会话会取消该会话的通知（cancelConversationNotifications），
+      // 角标自然递减，无需额外插件。
+      return;
+    }
+    // iOS / macOS：当前不参与构建，角标由系统通知横幅承担
+  }
+
+  /// 窗口重新获得焦点：只停掉任务栏闪烁。
+  /// 托盘数字不清零 —— 以真实未读水位为准，进入会话读完才往下减，
+  /// 否则「切出去看一眼再切回来」会把没读的会话角标抹掉。
   void _clearUnread() {
     if (!_isDesktopWindows) return;
-    if (unreadCount == 0 && !_badgeActive) return;
-    unreadCount = 0;
-    _badgeActive = false;
     _stopTaskbarFlash();
-    unawaited(_updateTrayBadge());
   }
 
   int _hwndCache = 0;
@@ -347,6 +365,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     if (!_isDesktopWindows || !_trayReady) return;
     try {
       if (unreadCount <= 0) {
+        _badgeActive = false;
         await tray.trayManager.setIcon('assets/tray_icon.ico');
         await tray.trayManager.setToolTip('Anysend');
         return;
@@ -689,13 +708,19 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
           id: nid,
           title: title,
           body: body,
-          notificationDetails: const NotificationDetails(
+          notificationDetails: NotificationDetails(
             android: AndroidNotificationDetails(
               'anysend_messages',
               'Anysend 新消息',
               channelDescription: '收到新消息时的系统通知',
               importance: Importance.high,
               priority: Priority.high,
+              // 按会话分组：channel 默认 channelShowBadge=true，
+              // 读完一个会话取消该组通知，启动器角标跟着减
+              groupKey: conversationId.isEmpty
+                  ? 'anysend_messages'
+                  : 'anysend_conv_$conversationId',
+              setAsGroupSummary: false,
             ),
           ),
         );

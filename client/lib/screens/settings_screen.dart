@@ -197,6 +197,52 @@ class _SettingsScreenState extends State<SettingsScreen> {
     showAnysendToast(context, '已复制 $label');
   }
 
+  /// 深色 / 浅色 / 跟随系统
+  Widget _buildAppearanceCard(BuildContext context, AnysendController c) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('外观', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 6),
+            const Text(
+              '深色模式下聊天背景、气泡、链接配色都会自动切换，双端同步生效。',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(
+                    value: 'system',
+                    label: Text('跟随系统'),
+                    icon: Icon(Icons.brightness_auto_outlined),
+                  ),
+                  ButtonSegment(
+                    value: 'light',
+                    label: Text('浅色'),
+                    icon: Icon(Icons.light_mode_outlined),
+                  ),
+                  ButtonSegment(
+                    value: 'dark',
+                    label: Text('深色'),
+                    icon: Icon(Icons.dark_mode_outlined),
+                  ),
+                ],
+                selected: {c.themeMode},
+                showSelectedIcon: false,
+                onSelectionChanged: (sel) => c.setThemeMode(sel.first),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
@@ -211,6 +257,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           padding: const EdgeInsets.all(16),
           children: [
             _buildAvatarCard(context, c),
+            const SizedBox(height: 12),
+            _buildAppearanceCard(context, c),
             const SizedBox(height: 12),
             Card(
               child: Padding(

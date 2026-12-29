@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -14,6 +15,7 @@ import 'package:path/path.dart' as p;
 
 import '../models/app_models.dart';
 import '../services/anysend_controller.dart';
+import '../utils/chat_time.dart';
 import '../utils/toast.dart';
 import '../widgets/user_avatar.dart';
 
@@ -49,13 +51,30 @@ class _ChatScreenState extends State<ChatScreen> {
   int _lastMsgCount = -1;
   bool _autoFollow = true;
 
+  /// 草稿自动保存：停止输入 400ms 后落盘，避免每次按键都写 SharedPreferences
+  Timer? _draftTimer;
+
   @override
   void initState() {
     super.initState();
     _scrollCtrl.addListener(_onScrollChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
-    // 打开会话 = 已读，撤掉通知栏里这个会话残留的通知
-    widget.controller.clearConversationNotifications(widget.conversationId);
+    _inputCtrl.addListener(_onInputChanged);
+    // 恢复上次未发送的草稿（微信式：退出会话不丢输入）
+    final draft = widget.controller.draftFor(widget.conversationId);
+    if (draft.isNotEmpty) _inputCtrl.text = draft;
+    // 打开会话 = 已读：推进未读水位并撤掉该会话残留通知
+    widget.controller.openConversation(widget.conversationId);
+  }
+
+  void _onInputChanged() {
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 400), _flushDraft);
+  }
+
+  void _flushDraft() {
+    _draftTimer?.cancel();
+    if (!mounted) return;
+    widget.controller.saveDraft(widget.conversationId, _inputCtrl.text);
   }
 
   void _onScrollChanged() {
@@ -67,7 +86,9 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _sendText() async {
     final text = _inputCtrl.text.trim();
     if (text.isEmpty) return;
+    _draftTimer?.cancel();
     _inputCtrl.clear();
+    widget.controller.clearDraft(widget.conversationId);
     await widget.controller.sendTextMessage(
       conversationId: widget.conversationId,
       text: text,
@@ -110,15 +131,30 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _scrollToBottom() {
+  /// [animate] = false 用于初次进会话：直接贴底不播动画，避免「打开先看到中间再滑到底」的跳动；
+  /// 后续来新消息才用平滑滚动。
+  void _scrollToBottom({bool animate = true}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollCtrl.hasClients) {
-        _scrollCtrl.animateTo(
-          _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOut,
-        );
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      final target = _scrollCtrl.position.maxScrollExtent;
+      if (!animate) {
+        // 列表项高度是估算值，长消息渲染后 maxScrollExtent 还会变大：
+        // 下一帧再瞬时贴一次底，保证真的停在最后一条。
+        _scrollCtrl.jumpTo(target);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scrollCtrl.hasClients) return;
+          final pos = _scrollCtrl.position;
+          if (pos.maxScrollExtent - pos.pixels > 1) {
+            _scrollCtrl.jumpTo(pos.maxScrollExtent);
+          }
+        });
+        return;
       }
+      _scrollCtrl.animateTo(
+        target,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+      );
     });
   }
 
@@ -635,9 +671,15 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _draftTimer?.cancel();
+    // 离开会话时把当前输入落盘（含空内容 → 清掉旧草稿）
+    final text = _inputCtrl.text;
+    final cid = widget.conversationId;
+    _inputCtrl.removeListener(_onInputChanged);
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     _searchCtrl.dispose();
+    widget.controller.saveDraft(cid, text);
     super.dispose();
   }
 
@@ -654,9 +696,22 @@ class _ChatScreenState extends State<ChatScreen> {
         final all = widget.controller.messagesFor(widget.conversationId);
         final list = filterMessages(all, _query);
 
+        final firstPlacement = _lastMsgCount == -1;
         if (list.length != _lastMsgCount) {
           _lastMsgCount = list.length;
-          if (_autoFollow) _scrollToBottom();
+          if (firstPlacement) {
+            _scrollToBottom(animate: false);
+          } else if (_autoFollow) {
+            _scrollToBottom();
+          }
+        }
+        // 停留在会话内时收到的新消息立刻算已读（否则列表角标会一直挂着）
+        if (!firstPlacement && widget.controller.unreadFor(widget.conversationId) > 0) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              widget.controller.openConversation(widget.conversationId);
+            }
+          });
         }
 
         return Scaffold(
@@ -802,29 +857,9 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   /// epoch 秒 → 北京时间（固定 UTC+8，不依赖设备时区）
-  DateTime _beijing(int epochSec) {
-    final t = DateTime.fromMillisecondsSinceEpoch(epochSec * 1000, isUtc: true);
-    return t.add(const Duration(hours: 8));
-  }
+  DateTime _beijing(int epochSec) => toBeijing(epochSec);
 
-  /// 时间条文案：今天 HH:mm / 昨天 HH:mm / 星期X HH:mm / yyyy/M/d HH:mm
-  String _formatChatTime(DateTime bj) {
-    final nowBj = _beijing(
-      DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000,
-    );
-    final dayDiff = DateTime(
-      nowBj.year,
-      nowBj.month,
-      nowBj.day,
-    ).difference(DateTime(bj.year, bj.month, bj.day)).inDays;
-    const week = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
-    final hm =
-        '${bj.hour.toString().padLeft(2, '0')}:${bj.minute.toString().padLeft(2, '0')}';
-    if (dayDiff == 0) return hm;
-    if (dayDiff == 1) return '昨天 $hm';
-    if (dayDiff >= 2 && dayDiff < 7) return '${week[bj.weekday - 1]} $hm';
-    return '${bj.year}/${bj.month}/${bj.day} $hm';
-  }
+  String _formatChatTime(DateTime bj) => formatChatTimeLabel(bj);
 
   Widget _buildTimeBar(BuildContext context, int epochSec) {
     final cs = Theme.of(context).colorScheme;
