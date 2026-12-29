@@ -212,6 +212,7 @@ pub async fn receive_webhook(
             from_user_id: "webhook".into(),
             from_device_id: webhook_id.clone(),
             from_display_name: format!("Webhook · {}", name),
+            from_device_name: name.clone(),
             to_user_id: Some(user_id.clone()),
             group_id: if target_type == "group" {
                 Some(target_id.clone())

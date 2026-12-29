@@ -212,6 +212,7 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
             from_user_id TEXT NOT NULL,
             from_device_id TEXT NOT NULL,
             from_display_name TEXT NOT NULL,
+            from_device_name TEXT NOT NULL DEFAULT '',
             to_user_id TEXT,
             group_id TEXT,
             envelope_mode TEXT NOT NULL,
@@ -262,8 +263,29 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
         );
         ",
     )?;
+
+    // v5：消息负载新增「发送设备名」。历史行回退为空字符串（客户端按设备 id 反查），
+    // 因此补列即可，无需清库、不影响现有账号与绑定。
+    if !has_column(&conn, "offline_messages", "from_device_name") {
+        conn.execute_batch(
+            "ALTER TABLE offline_messages ADD COLUMN from_device_name TEXT NOT NULL DEFAULT '';",
+        )?;
+        tracing::info!("offline_messages.from_device_name 列已补充");
+    }
+
     conn.pragma_update(None, "user_version", 2)?;
     Ok(conn)
+}
+
+/// 表列是否存在（用于幂等补列）
+fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
+    let sql = format!(
+        "SELECT COUNT(*) FROM pragma_table_info('{}') WHERE name = '{}'",
+        table, column
+    );
+    conn.query_row(&sql, [], |r| r.get::<_, i64>(0))
+        .map(|n| n > 0)
+        .unwrap_or(false)
 }
 
 /// 旧 schema 判定：users 存在 display_name 列（v2 已移除）
@@ -757,15 +779,16 @@ pub fn store_offline_message(
     conn.execute(
         "INSERT OR IGNORE INTO offline_messages (
             msg_id, to_device_id, from_user_id, from_device_id, from_display_name,
-            to_user_id, group_id, envelope_mode, msg_type, sender_pubkey,
-            wrapped_key, nonce, ciphertext, created_at, expire_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            from_device_name, to_user_id, group_id, envelope_mode, msg_type,
+            sender_pubkey, wrapped_key, nonce, ciphertext, created_at, expire_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             env.msg_id,
             to_device_id,
             env.from_user_id,
             env.from_device_id,
             env.from_display_name,
+            env.from_device_name,
             env.to_user_id,
             env.group_id,
             env.envelope_mode,
@@ -784,8 +807,8 @@ pub fn store_offline_message(
 pub fn fetch_pending_messages(conn: &Connection, device_id: &str) -> SqlResult<Vec<EnvelopePayload>> {
     let mut stmt = conn.prepare(
         "SELECT msg_id, from_user_id, from_device_id, from_display_name,
-                to_user_id, group_id, envelope_mode, msg_type, sender_pubkey,
-                wrapped_key, nonce, ciphertext, created_at
+                from_device_name, to_user_id, group_id, envelope_mode, msg_type,
+                sender_pubkey, wrapped_key, nonce, ciphertext, created_at
          FROM offline_messages
          WHERE to_device_id = ?1
          ORDER BY created_at ASC
@@ -797,15 +820,16 @@ pub fn fetch_pending_messages(conn: &Connection, device_id: &str) -> SqlResult<V
             from_user_id: r.get(1)?,
             from_device_id: r.get(2)?,
             from_display_name: r.get(3)?,
-            to_user_id: r.get(4)?,
-            group_id: r.get(5)?,
-            envelope_mode: r.get(6)?,
-            msg_type: r.get(7)?,
-            sender_pubkey: r.get(8)?,
-            wrapped_key: r.get(9)?,
-            nonce: r.get(10)?,
-            ciphertext: r.get(11)?,
-            created_at: r.get(12)?,
+            from_device_name: r.get(4)?,
+            to_user_id: r.get(5)?,
+            group_id: r.get(6)?,
+            envelope_mode: r.get(7)?,
+            msg_type: r.get(8)?,
+            sender_pubkey: r.get(9)?,
+            wrapped_key: r.get(10)?,
+            nonce: r.get(11)?,
+            ciphertext: r.get(12)?,
+            created_at: r.get(13)?,
         })
     })?;
     rows.collect()

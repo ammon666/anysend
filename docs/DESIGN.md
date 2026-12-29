@@ -63,7 +63,7 @@
 
 一个人可以同时拥有手机、笔记本、台式机等多台设备，因此必须区分 **`User`** 与 **`Device`**。v2 起，注册只认数据库邀请码，设备绑定只认「绑定 Token」：
 
-- **`users`**：`user_id`、`username`（唯一，字母（区分大小写）/数字/下划线）、`password_hash`、`ntfy_topic`（每个用户独立随机 topic）、`created_at`。v2 起不再有全局 `display_name` 与 `role` 字段，发送方昵称随消息携带（`offline_messages.from_display_name`），管理权限只由「管理员会话」区分。
+- **`users`**：`user_id`、`username`（唯一，字母（区分大小写）/数字/下划线）、`password_hash`、`ntfy_topic`（每个用户独立随机 topic）、`created_at`。v2 起不再有全局 `display_name` 与 `role` 字段，发送方昵称随消息携带（`offline_messages.from_display_name`），发送方设备名同样随消息携带（`offline_messages.from_device_name`），管理权限只由「管理员会话」区分。
 - **`devices`**：`device_id`、`user_id`、`device_name`、`platform`（`android` / `windows`）、`public_key`（X25519 公钥 Base64，用于信封加密）、`iroh_endpoint_id`（Phase 2 起由客户端经 `PUT /api/v1/me/endpoint` 上报）、`token_hash`（设备会话 Token `ast_...` 的 SHA-256）、`binding_token`（绑定成功后挂到设备名下的绑定 Token，用于恢复登录）、`disabled`（禁用开关）、`last_seen_at`。同一用户下设备名唯一。
 - **`invite_codes`**：管理员签发的一次性/限次邀请码（`code`、`max_uses`、`used_count`、`note`、`expire_at`），**注册只认这里的码**；`ADMIN_TOKEN` 在注册接口里只是普通字符串，绝不会命中。
 - **`binding_tokens`**：`token_id`、`token_hash`（SHA-256）、`user_id`、`device_name`、`expire_at`（签发后 24 小时内有效）、`used_at`、`revoked_at`。Token 原文是 HS256 JWT，payload 内嵌 `server`（服务地址）、`user_id`、`device_name`、`jti`、`exp`，客户端粘贴后自行解析出服务地址，无需再填 Hub 地址。
@@ -295,3 +295,25 @@ Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代�
 - **链接取色**：链接颜色由气泡底色亮度决定：深底用浅青 `#AEE1FF`、浅底用深蓝 `#1D5BD0`，带下划线并加粗一档；不再固定 `#2563EB`（压在主题色深蓝气泡上几乎不可辨）。
 - **气泡底色**：自己=主题主色深底；对方=浅色模式纯白 + 0.6px 细描边（暗色模式用 `surfaceContainerHighest` + 描边），与页面浅灰背景拉开对比。
 - **传输路径提示移除**：气泡下方不再显示「在线直转 / 局域网 / P2P」角标，只保留必要送达状态（发送中… / 已送达 / 已暂存离线 / 发送失败）；传输方式改为长按气泡在「消息详情」中查看。
+
+### 同账号设备名显示（2026-12-29，v1.1.4+15）
+
+最终状态（Hub 与 Android / Windows 共用一套语义，双端表现一致）：
+
+- **负载字段**：`EnvelopePayload.from_device_name`。走 Hub 的消息由服务端在 `send_message` 里用设备 Token 反查出的 `devices.device_name` 填入（客户端伪造不了），随 WebSocket 实时推送与离线信箱一并下发；局域网直连与 iroh P2P 由发送端在信封 JSON 的 `from_device_name`、文件流的 `x-anysend-from-device-name` 头里自带。Webhook 投递填 Webhook 名称（`from_user_id = "webhook"`，不触发设备标注）。
+- **界面显示**：收到的消息若 `from_user_id` 与自己相同（同账号其它设备发来），气泡顶部灰色小字显示「用户名 · 设备名」；跨用户消息维持原样只显示用户名；自己发出的一侧不标注设备名。长按气泡的「消息详情」新增「发送设备」行。
+- **取值口径**：显示的是发送时刻入库的设备名（改名不回溯历史消息）；补列之前的历史消息该字段为空串，客户端按 `from_device_id` 从目录缓存/本机会话反查（`deviceNameFor`），查不到就退回只显示用户名，不会出现空标签。
+- **数据库**：`offline_messages` 通过 `ALTER TABLE ... ADD COLUMN from_device_name TEXT NOT NULL DEFAULT ''` 幂等补列（新增 `has_column()` 助手）。**无需清库**，现有用户、设备绑定、群组、Webhook、头像数据全部保留。
+
+### 更新过程（v1.1.4+15）
+
+| 文件 | 改动 |
+| --- | --- |
+| `server/src/models.rs` | `EnvelopePayload` 新增 `from_device_name`（`#[serde(default)]`） |
+| `server/src/db.rs` | 建表补列 + `has_column()` 幂等迁移；`store_offline_message` 列与占位符 15→16、`fetch_pending_messages` 选取列与行映射索引同步 |
+| `server/src/main.rs` | `send_message` 用发送设备的 `device_name` 填充 `from_device_name` |
+| `server/src/webhook.rs` | Webhook 信封 `from_device_name` 填 Webhook 名称 |
+| `client/lib/models/app_models.dart` | `ChatMessage.fromDeviceName` 字段与 `toJson` / `fromJson` / `copyWith` |
+| `client/lib/services/anysend_controller.dart` | 出网信封与局域网文件头带上设备名；入站解析该字段；新增 `deviceNameFor()` 反查 |
+| `client/lib/screens/chat_screen.dart` | 同账号来消息顶部显示设备名；「消息详情」新增「发送设备」 |
+| `client/lib/version.dart` / `client/pubspec.yaml` | 版本同步 1.1.4+15 |

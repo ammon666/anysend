@@ -867,6 +867,16 @@ class _ChatScreenState extends State<ChatScreen> {
               SelectableText('发送时间：$precise'),
               const SizedBox(height: 4),
               Text('传输方式：${m.mode.label} · 状态：${m.status}'),
+              if (widget.controller.deviceNameFor(
+                    m.fromDeviceId,
+                    m.fromDeviceName,
+                  ).isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  '发送设备：'
+                  '${widget.controller.deviceNameFor(m.fromDeviceId, m.fromDeviceName)}',
+                ),
+              ],
             ],
           ),
         ),
@@ -893,6 +903,12 @@ class _ChatScreenState extends State<ChatScreen> {
     final ctl = widget.controller;
     final baseUrl = ctl.session?.serverUrl;
     final senderName = ctl.displayNameFor(m.fromUserId, m.fromDisplayName);
+    // 同账号其它设备发来的消息：顶部小字带上发送设备名，方便区分是哪台发的
+    final sameAccount = !mine && m.fromUserId == (ctl.session?.userId ?? '');
+    final deviceName = sameAccount
+        ? ctl.deviceNameFor(m.fromDeviceId, m.fromDeviceName)
+        : '';
+    final topLabel = deviceName.isEmpty ? senderName : '$senderName · $deviceName';
     // 头像镜像：对方在左、自己在右，双方都显示
     final avatarUserId = mine
         ? (ctl.session?.userId ?? m.fromUserId)
@@ -944,7 +960,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 children: [
                   if (!mine) ...[
                     Text(
-                      senderName,
+                      topLabel,
                       style: Theme.of(context).textTheme.labelSmall
                           ?.copyWith(color: cs.onSurfaceVariant),
                     ),

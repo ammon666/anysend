@@ -271,6 +271,7 @@ class AnysendController extends ChangeNotifier {
       final fromUserId = meta['x-anysend-from-user'] ?? '';
       final fromDeviceId = meta['x-anysend-from-device'] ?? '';
       final fromName = meta['x-anysend-from-name'] ?? '局域网设备';
+      final fromDeviceName = meta['x-anysend-from-device-name'] ?? '';
       final groupId = meta['x-anysend-group-id'];
       final size = File(savedPath).lengthSync();
       final convId = (groupId != null && groupId.isNotEmpty)
@@ -283,6 +284,7 @@ class AnysendController extends ChangeNotifier {
           fromUserId: fromUserId,
           fromDeviceId: fromDeviceId,
           fromDisplayName: fromName,
+          fromDeviceName: fromDeviceName,
           isMine: false,
           msgType: 'file_offer',
           text: fileName,
@@ -549,6 +551,19 @@ class AnysendController extends ChangeNotifier {
     return fallback.isNotEmpty ? fallback : userId;
   }
 
+  /// 发送设备名：消息自带的优先，旧消息（字段为空）按设备 id 从目录/本地会话反查
+  String deviceNameFor(String deviceId, String fallback) {
+    if (fallback.isNotEmpty) return fallback;
+    if (deviceId.isEmpty) return '';
+    if (deviceId == session?.deviceId) return session!.deviceName;
+    for (final u in directory) {
+      for (final d in u.devices) {
+        if (d.deviceId == deviceId) return d.deviceName;
+      }
+    }
+    return '';
+  }
+
   /// 头像版本：自己的走本地最新值，他人从目录缓存取，查不到按 0（默认生成）
   int avatarVersionFor(String userId) {
     if (userId.isNotEmpty && userId == session?.userId) return myAvatarVersion;
@@ -642,6 +657,7 @@ class AnysendController extends ChangeNotifier {
     final fromUserId = env['from_user_id'] as String? ?? '';
     final fromDeviceId = env['from_device_id'] as String? ?? '';
     final fromDisplayName = env['from_display_name'] as String? ?? 'Unknown';
+    final fromDeviceName = env['from_device_name'] as String? ?? '';
     final groupId = env['group_id'] as String?;
     final createdAt =
         (env['created_at'] as num?)?.toInt() ??
@@ -695,6 +711,7 @@ class AnysendController extends ChangeNotifier {
         fromUserId: fromUserId,
         fromDeviceId: fromDeviceId,
         fromDisplayName: fromDisplayName,
+        fromDeviceName: fromDeviceName,
         isMine: false,
         msgType: msgType,
         text: displayText,
@@ -817,6 +834,7 @@ class AnysendController extends ChangeNotifier {
           'from_user_id': s.userId,
           'from_device_id': s.deviceId,
           'from_display_name': s.displayName,
+          'from_device_name': s.deviceName,
           'to_user_id': ?targetUserId,
           'group_id': ?groupId,
           'envelope_mode': 'e2ee',
@@ -961,6 +979,7 @@ class AnysendController extends ChangeNotifier {
             'x-anysend-from-user': Uri.encodeComponent(s.userId),
             'x-anysend-from-device': Uri.encodeComponent(s.deviceId),
             'x-anysend-from-name': Uri.encodeComponent(s.displayName),
+            'x-anysend-from-device-name': Uri.encodeComponent(s.deviceName),
             if (groupId != null)
               'x-anysend-group-id': Uri.encodeComponent(groupId),
             'x-anysend-sha256': sha256Hex,

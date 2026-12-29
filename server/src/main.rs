@@ -317,6 +317,7 @@ async fn send_message(
         from_user_id: sender_user.user_id,
         from_device_id: sender_device.device_id,
         from_display_name: sender_user.display_name.clone(),
+        from_device_name: sender_device.device_name.clone(),
         to_user_id: req.to_user_id,
         group_id: req.group_id,
         envelope_mode: req.envelope_mode.unwrap_or_else(|| "e2ee".into()),

@@ -148,6 +148,9 @@ pub struct EnvelopePayload {
     pub from_user_id: String,
     pub from_device_id: String,
     pub from_display_name: String,
+    /// 发送方设备名：同一账号多台设备互相发送时用于区分来源
+    #[serde(default)]
+    pub from_device_name: String,
     pub to_user_id: Option<String>,
     pub group_id: Option<String>,
     /// "e2ee" | "plaintext_system"

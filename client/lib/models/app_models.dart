@@ -275,6 +275,8 @@ class ChatMessage {
   final String fromUserId;
   final String fromDeviceId;
   final String fromDisplayName;
+  /// 发送方设备名（同账号多设备区分来源；旧消息可能为空，按设备 id 反查）
+  final String fromDeviceName;
   final bool isMine;
   final String msgType; // "text" | "file_offer" | "webhook"
   final String text;
@@ -289,6 +291,7 @@ class ChatMessage {
     required this.fromUserId,
     required this.fromDeviceId,
     required this.fromDisplayName,
+    this.fromDeviceName = '',
     required this.isMine,
     required this.msgType,
     required this.text,
@@ -309,6 +312,7 @@ class ChatMessage {
         fromUserId: fromUserId,
         fromDeviceId: fromDeviceId,
         fromDisplayName: fromDisplayName,
+        fromDeviceName: fromDeviceName,
         isMine: isMine,
         msgType: msgType,
         text: text,
@@ -324,6 +328,7 @@ class ChatMessage {
         'fromUserId': fromUserId,
         'fromDeviceId': fromDeviceId,
         'fromDisplayName': fromDisplayName,
+        'fromDeviceName': fromDeviceName,
         'isMine': isMine,
         'msgType': msgType,
         'text': text,
@@ -339,6 +344,7 @@ class ChatMessage {
         fromUserId: j['fromUserId'] as String,
         fromDeviceId: j['fromDeviceId'] as String,
         fromDisplayName: j['fromDisplayName'] as String? ?? '',
+        fromDeviceName: j['fromDeviceName'] as String? ?? '',
         isMine: j['isMine'] as bool? ?? false,
         msgType: j['msgType'] as String? ?? 'text',
         text: j['text'] as String? ?? '',
