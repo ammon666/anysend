@@ -31,7 +31,7 @@ AppUpdatesURL={#MyAppURL}/releases
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-DisableFinishPage=yes
+DisableFinishedPage=yes
 ; 关键：per-user 安装，不弹 UAC；若用户显式要求全部用户安装才提权
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
