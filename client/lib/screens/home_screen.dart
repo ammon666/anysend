@@ -7,6 +7,7 @@ import '../services/anysend_controller.dart';
 import '../services/platform_shell_service.dart';
 import '../utils/chat_time.dart';
 import '../utils/toast.dart';
+import '../widgets/swipe_actions_row.dart';
 import '../widgets/user_avatar.dart';
 import 'chat_screen.dart';
 import 'settings_screen.dart';
@@ -35,8 +36,7 @@ class _ConversationSel {
   });
 }
 
-class _HomeScreenState extends State<HomeScreen>
-    with WidgetsBindingObserver {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _pickerOpen = false;
   bool _shareWaitNotified = false;
   bool _dragging = false;
@@ -130,8 +130,7 @@ class _HomeScreenState extends State<HomeScreen>
     final c = widget.controller;
     final s = c.session;
     if (s == null) return const [];
-    final selfUser =
-        c.directory.where((u) => u.userId == s.userId).firstOrNull;
+    final selfUser = c.directory.where((u) => u.userId == s.userId).firstOrNull;
     if (selfUser == null) return const [];
     return selfUser.devices.where((d) => d.deviceId != s.deviceId).toList();
   }
@@ -145,10 +144,7 @@ class _HomeScreenState extends State<HomeScreen>
     if (s == null) return;
     final others = _otherSelfDevices();
     if (others.isEmpty) {
-      showAnysendToast(
-        context,
-        '当前账号只有这一台设备：请先在另一台设备用绑定 Token 登录同一账号',
-      );
+      showAnysendToast(context, '当前账号只有这一台设备：请先在另一台设备用绑定 Token 登录同一账号');
       return;
     }
     final report = await _sendShared(
@@ -220,9 +216,9 @@ class _HomeScreenState extends State<HomeScreen>
                             ListTile(
                               leading: const Icon(Icons.devices_rounded),
                               title: Text('自己的其它设备 (${selfDevices.length})'),
-                              subtitle: Text(selfDevices
-                                  .map((d) => d.deviceName)
-                                  .join('、')),
+                              subtitle: Text(
+                                selfDevices.map((d) => d.deviceName).join('、'),
+                              ),
                               onTap: () async {
                                 Navigator.pop(ctx);
                                 await _sendToSelf(
@@ -277,7 +273,10 @@ class _HomeScreenState extends State<HomeScreen>
                                   text: text,
                                   targetUserId: u.userId,
                                 );
-                                _showShareResult(report, '已发送给 ${u.displayName}');
+                                _showShareResult(
+                                  report,
+                                  '已发送给 ${u.displayName}',
+                                );
                               },
                             ),
                           ),
@@ -342,8 +341,8 @@ class _HomeScreenState extends State<HomeScreen>
     final msg = report.errors.isEmpty
         ? successText
         : (report.sent > 0
-            ? '部分发送失败：${report.errors.join('；')}'
-            : '发送失败：${report.errors.join('；')}');
+              ? '部分发送失败：${report.errors.join('；')}'
+              : '发送失败：${report.errors.join('；')}');
     showAnysendToast(context, msg);
   }
 
@@ -507,7 +506,10 @@ class _HomeScreenState extends State<HomeScreen>
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (!_listCollapsed) ...[
-            SizedBox(width: MediaQuery.sizeOf(context).width >= 1280 ? 360 : 300, child: listPane),
+            SizedBox(
+              width: MediaQuery.sizeOf(context).width >= 1280 ? 360 : 300,
+              child: listPane,
+            ),
             const VerticalDivider(width: 1),
           ],
           Expanded(child: chatPane),
@@ -540,7 +542,8 @@ class _HomeScreenState extends State<HomeScreen>
                       : Icons.view_sidebar_outlined,
                 ),
                 tooltip: _listCollapsed ? '展开联系人列表' : '收起联系人列表',
-                onPressed: () => setState(() => _listCollapsed = !_listCollapsed),
+                onPressed: () =>
+                    setState(() => _listCollapsed = !_listCollapsed),
               ),
             Flexible(
               child: Text(
@@ -852,9 +855,7 @@ class _HomeScreenState extends State<HomeScreen>
           if (entries.isEmpty)
             Padding(
               padding: const EdgeInsets.all(32),
-              child: Center(
-                child: Text('暂无会话，下拉刷新或点右下角新建群聊'),
-              ),
+              child: Center(child: Text('暂无会话，下拉刷新或点右下角新建群聊')),
             ),
 
           if (c.directory.isEmpty &&
@@ -1012,10 +1013,7 @@ class _HomeScreenState extends State<HomeScreen>
               children: [
                 Text(
                   e.timeLabel,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: cs.onSurfaceVariant,
-                  ),
+                  style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
                 ),
                 const SizedBox(height: 6),
                 if (e.unread > 0)
@@ -1029,7 +1027,7 @@ class _HomeScreenState extends State<HomeScreen>
       ),
     );
 
-    return _SwipeActionsRow(
+    return SwipeActionsRow(
       key: ValueKey('swipe_${e.conversationId}'),
       background: bg,
       open: _swipeId == e.conversationId,
@@ -1087,15 +1085,11 @@ class _HomeScreenState extends State<HomeScreen>
                 e.title,
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
-              subtitle: Text(
-                e.unread > 0 ? '${e.unread} 条未读' : '无未读',
-              ),
+              subtitle: Text(e.unread > 0 ? '${e.unread} 条未读' : '无未读'),
             ),
             const Divider(height: 1),
             ListTile(
-              leading: Icon(
-                e.pinned ? Icons.mark_chat_unread : Icons.push_pin,
-              ),
+              leading: Icon(e.pinned ? Icons.mark_chat_unread : Icons.push_pin),
               title: Text(e.pinned ? '取消置顶' : '置顶会话'),
               onTap: () {
                 Navigator.pop(sheetCtx);
@@ -1244,111 +1238,6 @@ class _SwipeAction extends StatelessWidget {
   }
 }
 
-/// 微信式左滑容器：横向拖拽露出右侧按钮，松手吸附；同一列表只允许一行展开。
-class _SwipeActionsRow extends StatefulWidget {
-  const _SwipeActionsRow({
-    super.key,
-    required this.actions,
-    required this.child,
-    required this.background,
-    required this.open,
-    required this.onOpenChanged,
-  });
-
-  final List<Widget> actions;
-  final Widget child;
-  final Color background;
-  final bool open;
-  final ValueChanged<bool> onOpenChanged;
-
-  @override
-  State<_SwipeActionsRow> createState() => _SwipeActionsRowState();
-}
-
-class _SwipeActionsRowState extends State<_SwipeActionsRow> {
-  static const double _actionWidth = 68;
-  double _dx = 0;
-  double _base = 0;
-  bool _dragging = false;
-
-  double get _maxDx => widget.actions.length * _actionWidth;
-
-  @override
-  void initState() {
-    super.initState();
-    _dx = widget.open ? _maxDx : 0;
-  }
-
-  @override
-  void didUpdateWidget(covariant _SwipeActionsRow oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.open != widget.open) {
-      setState(() => _dx = widget.open ? _maxDx : 0);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final shift = _dx < 0 ? 0.0 : (_dx > _maxDx ? _maxDx : _dx);
-    return GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      onHorizontalDragStart: (d) {
-        setState(() {
-          _dragging = true;
-          _base = _dx;
-        });
-      },
-      onHorizontalDragUpdate: (d) {
-        setState(() {
-          var next = _base - d.delta.dx;
-          if (next < 0) next = next * 0.25; // 右滑过界做一点阻尼回弹感
-          if (next > _maxDx) next = _maxDx;
-          _dx = next;
-        });
-      },
-      onHorizontalDragEnd: (_) {
-        final open = _dx > _maxDx * 0.34;
-        setState(() {
-          _dragging = false;
-          _dx = open ? _maxDx : 0;
-        });
-        widget.onOpenChanged(open);
-      },
-      onHorizontalDragCancel: () => setState(() {
-        _dragging = false;
-        _dx = widget.open ? _maxDx : 0;
-      }),
-      child: ClipRect(
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: widget.actions,
-              ),
-            ),
-            // 前景整行不透明，滑动时盖住右侧露出的按钮
-            Positioned.fill(
-              child: AnimatedContainer(
-                duration: _dragging
-                    ? Duration.zero
-                    : const Duration(milliseconds: 180),
-                curve: Curves.easeOut,
-                transform: Matrix4.translationValues(
-                  -shift,
-                  0,
-                  0,
-                ),
-                color: widget.background,
-                child: widget.child,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
 /// 分享发送结果汇总
 class _ShareSendReport {
   int sent = 0;

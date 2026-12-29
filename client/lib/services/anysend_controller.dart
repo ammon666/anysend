@@ -677,17 +677,19 @@ class AnysendController extends ChangeNotifier {
     final meId = session?.userId;
     myAvatarVersion = safe;
     directory = directory
-        .map((DirectoryUser u) => u.userId == meId
-            ? DirectoryUser(
-                userId: u.userId,
-                username: u.username,
-                displayName: u.displayName,
-                role: u.role,
-                online: u.online,
-                avatarVersion: safe,
-                devices: u.devices,
-              )
-            : u)
+        .map(
+          (DirectoryUser u) => u.userId == meId
+              ? DirectoryUser(
+                  userId: u.userId,
+                  username: u.username,
+                  displayName: u.displayName,
+                  role: u.role,
+                  online: u.online,
+                  avatarVersion: safe,
+                  devices: u.devices,
+                )
+              : u,
+        )
         .toList();
     unawaited(storage.saveDirectoryCache(directory, groups));
     notifyListeners();
@@ -761,6 +763,26 @@ class AnysendController extends ChangeNotifier {
         refreshDirectory();
       }
     });
+  }
+
+  /// 测试某个 Webhook 接收地址是否真的能收到消息。
+  /// 返回 null 表示成功，否则为可直接展示的失败原因。
+  Future<String?> testWebhook(WebhookEndpoint w) async {
+    final code = await api.invokeWebhook(
+      w,
+      message: '来自 ${Platform.localHostname} 的连通性测试',
+    );
+    if (code >= 200 && code < 300) {
+      await syncPendingMessages();
+      unawaited(refreshWebhooks());
+      return null;
+    }
+    if (code == -1) return '接收地址无效';
+    if (code == 0) return '请求失败：检查网络或服务端是否可达';
+    if (code == 401) return '鉴权失败：Secret 不匹配或已被重置';
+    if (code == 403) return '该 Webhook 已在服务端禁用';
+    if (code == 404) return '该 Webhook 已被删除';
+    return '服务端返回 $code';
   }
 
   Future<void> refreshWebhooks() async {

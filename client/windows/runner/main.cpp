@@ -22,9 +22,19 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
 
+  // 开机自启：注册表 Run 项带 --silent，窗口首帧不显示（只挂托盘）。
+  // 参数仍然透传给 Dart，由 PlatformShellService 决定何时显示窗口。
+  bool start_hidden = false;
+  for (const auto& arg : command_line_arguments) {
+    if (arg == "--silent") {
+      start_hidden = true;
+      break;
+    }
+  }
+
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
-  FlutterWindow window(project);
+  FlutterWindow window(project, start_hidden);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
   if (!window.Create(L"anysend_client", origin, size)) {

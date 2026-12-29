@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'screens/home_screen.dart';
 import 'screens/setup_screen.dart';
 import 'services/anysend_controller.dart';
+import 'services/platform_shell_service.dart';
 import 'widgets/update_dialog.dart';
 import 'services/windows_integration_service.dart';
 
@@ -17,6 +18,11 @@ String _sendMode(List<String> args) =>
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // 开机自启走静默模式：注册表 Run 项带 --silent，首帧不弹窗口，只挂托盘。
+  PlatformShellService.instance.startSilent = args.contains(
+    PlatformShellService.argSilent,
+  );
 
   final fileArgs = _sharedPaths(args);
   final mode = _sendMode(args);
@@ -75,11 +81,26 @@ class _AnysendAppState extends State<AnysendApp> {
           initialFilePaths: widget.initialFilePaths,
           initialSendMode: widget.initialSendMode,
         )
-        .whenComplete(_maybePromptUpdate);
+        .whenComplete(() {
+          _revealWindowIfNeeded();
+          _maybePromptUpdate();
+        });
+  }
+
+  /// 静默启动时兜底：还没绑定设备、或者带着待发送文件，必须把窗口放出来，
+  /// 否则用户既看不到引导页也看不到发送结果。
+  void _revealWindowIfNeeded() {
+    final shell = PlatformShellService.instance;
+    if (!shell.startSilent) return;
+    if (_controller.session == null || widget.initialFilePaths.isNotEmpty) {
+      shell.showMainWindow();
+    }
   }
 
   /// 启动静默检查更新（12 小时内不重复，可跳过某版本）
   Future<void> _maybePromptUpdate() async {
+    // 开机静默启动时不打扰：弹窗会在下次正常打开时提醒
+    if (PlatformShellService.instance.startSilent) return;
     final info = await _controller.updates.checkOnStartup();
     if (info == null) return;
     final ctx = rootNavKey.currentContext;

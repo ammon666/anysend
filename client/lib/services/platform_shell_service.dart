@@ -67,15 +67,20 @@ final int Function(ffi.Pointer<_Flashwinfo>) _flashWindowEx = _user32
     >('FlashWindowEx');
 
 final int Function(ffi.Pointer<ffi_alloc.Utf16>, ffi.Pointer<ffi_alloc.Utf16>)
-_findWindowW = _user32.lookupFunction<
-  ffi.IntPtr Function(ffi.Pointer<ffi_alloc.Utf16>, ffi.Pointer<ffi_alloc.Utf16>),
-  int Function(ffi.Pointer<ffi_alloc.Utf16>, ffi.Pointer<ffi_alloc.Utf16>)
->('FindWindowW');
+_findWindowW = _user32
+    .lookupFunction<
+      ffi.IntPtr Function(
+        ffi.Pointer<ffi_alloc.Utf16>,
+        ffi.Pointer<ffi_alloc.Utf16>,
+      ),
+      int Function(ffi.Pointer<ffi_alloc.Utf16>, ffi.Pointer<ffi_alloc.Utf16>)
+    >('FindWindowW');
 
-final bool Function(ffi.Pointer<ffi.Void>) _isWindow = _user32.lookupFunction<
-  ffi.Bool Function(ffi.Pointer<ffi.Void>),
-  bool Function(ffi.Pointer<ffi.Void>)
->('IsWindow');
+final bool Function(ffi.Pointer<ffi.Void>) _isWindow = _user32
+    .lookupFunction<
+      ffi.Bool Function(ffi.Pointer<ffi.Void>),
+      bool Function(ffi.Pointer<ffi.Void>)
+    >('IsWindow');
 
 /// Flutter Windows 运行器的窗口类名 / 初始标题（闪烁提醒按此定位句柄）
 const String _flutterWindowClass = 'FLUTTER_RUNNER_WIN32_WINDOW';
@@ -88,6 +93,9 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   static const String _runKey =
       r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
   static const String _runValue = 'Anysend';
+
+  /// 开机自启静默参数：带上它启动时只挂托盘、不弹主窗口（runner 与 Dart 双向识别）
+  static const String argSilent = '--silent';
   static const String _kMinimizeToTray = 'shell_minimize_to_tray';
   static const String _kDesktopToast = 'shell_desktop_toast';
   static const String _kAutoStart = 'shell_autostart';
@@ -111,10 +119,14 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   bool minimizeToTray = true;
   bool desktopToastEnabled = true;
   bool autoStartEnabled = false;
+
+  /// 本次进程是否以静默方式启动（开机自启），首帧后由托盘/交互唤出窗口
+  bool startSilent = false;
   bool androidKeepAlive = false;
 
   StreamSubscription<List<SharedMediaFile>>? _shareSub;
   final List<LocalNotification> _openNotifications = [];
+
   /// 会话 -> 该会话已弹出的 Android 通知 id（查看后按 id 精确清除）
   final Map<String, List<int>> _androidNotifyIds = {};
   final FlutterLocalNotificationsPlugin _localNotifications =
@@ -146,24 +158,8 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   // ---------------------------------------------------------------------------
 
   Future<void> _initWindows() async {
-    try {
-      await wm.windowManager.ensureInitialized();
-      const options = wm.WindowOptions(
-        size: ui.Size(1080, 720),
-        minimumSize: ui.Size(920, 600),
-        center: true,
-        title: 'Anysend',
-      );
-      wm.windowManager.addListener(this);
-      await wm.windowManager.waitUntilReadyToShow(options, () async {
-        await wm.windowManager.setPreventClose(true);
-        await wm.windowManager.show();
-        await wm.windowManager.focus();
-      });
-    } catch (e) {
-      debugPrint('window init failed: $e');
-    }
-
+    // 顺序讲究：静默开机时窗口就绪握手可能滞后，托盘与通知必须先就绪，
+    // 否则会出现「进程在跑，但用户既看不到窗口也找不到托盘图标」的死角。
     try {
       tray.trayManager.addListener(this);
       await tray.trayManager.setIcon('assets/tray_icon.ico');
@@ -188,7 +184,54 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     }
 
     try {
+      await wm.windowManager.ensureInitialized();
+      const options = wm.WindowOptions(
+        size: ui.Size(1080, 720),
+        minimumSize: ui.Size(920, 600),
+        center: true,
+        title: 'Anysend',
+      );
+      wm.windowManager.addListener(this);
+      await wm.windowManager.waitUntilReadyToShow(options, () async {
+        await wm.windowManager.setPreventClose(true);
+        if (startSilent) {
+          // 开机静默启动：只保留托盘，不弹主窗口（原生 runner 已跳过首次 Show，
+          // 这里再兜一层，避免任何平台把窗口闪出来）
+          try {
+            await wm.windowManager.hide();
+          } catch (_) {}
+        } else {
+          await wm.windowManager.show();
+          await wm.windowManager.focus();
+        }
+      });
+    } catch (e) {
+      debugPrint('window init failed: $e');
+    }
+
+    try {
       autoStartEnabled = await isAutoStartEnabled();
+      // 1.1.5 及更早写入的自启项没有 --silent，开机后会弹窗口：顺手补上
+      await _upgradeAutoStartValue();
+    } catch (_) {}
+
+    if (startSilent && !_trayReady) {
+      // 托盘不可用时不能把窗口藏起来，否则用户再也找不到入口
+      startSilent = false;
+      await showMainWindow();
+    }
+  }
+
+  /// 把已存在的 Run 项升级为静默启动（仅在指向当前 exe 且缺参数时重写）
+  Future<void> _upgradeAutoStartValue() async {
+    if (!_isDesktopWindows || !autoStartEnabled) return;
+    try {
+      final r = await Process.run('reg', ['query', _runKey, '/v', _runValue]);
+      if (r.exitCode != 0) return;
+      final value = r.stdout.toString();
+      if (value.contains(argSilent)) return;
+      if (!value.contains(Platform.resolvedExecutable)) return;
+      await setAutoStartEnabled(true);
     } catch (_) {}
   }
 
@@ -230,6 +273,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
 
   int unreadCount = 0;
   bool _isWindowFocused = false;
+
   /// App 是否在前台（前台时不再弹系统通知，回前台时清空旧通知）
   bool appForeground = true;
   bool _badgeActive = false;
@@ -312,9 +356,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
       [null, 'anysend'],
     ];
     for (final pair in candidates) {
-      final clsPtr = pair[0] == null
-          ? nullPtr
-          : pair[0]!.toNativeUtf16();
+      final clsPtr = pair[0] == null ? nullPtr : pair[0]!.toNativeUtf16();
       final namePtr = pair[1] == null ? nullPtr : pair[1]!.toNativeUtf16();
       int hwnd = 0;
       try {
@@ -393,19 +435,24 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
       ui.Paint()..color = const ui.Color(0xFF2563EB),
     );
     final label = count > 99 ? '99+' : '$count';
-    final fontSize = label.length > 2
-        ? 20.0
-        : (label.length > 1 ? 26.0 : 30.0);
-    final builder = ui.ParagraphBuilder(
-          ui.ParagraphStyle(textAlign: ui.TextAlign.center, fontSize: fontSize),
-        )
-      ..pushStyle(
-        ui.TextStyle(color: const ui.Color(0xFFFFFFFF), fontSize: fontSize),
-      )
-      ..addText(label);
+    final fontSize = label.length > 2 ? 20.0 : (label.length > 1 ? 26.0 : 30.0);
+    final builder =
+        ui.ParagraphBuilder(
+            ui.ParagraphStyle(
+              textAlign: ui.TextAlign.center,
+              fontSize: fontSize,
+            ),
+          )
+          ..pushStyle(
+            ui.TextStyle(color: const ui.Color(0xFFFFFFFF), fontSize: fontSize),
+          )
+          ..addText(label);
     final paragraph = builder.build();
     paragraph.layout(const ui.ParagraphConstraints(width: side));
-    canvas.drawParagraph(paragraph, ui.Offset(0, (side - paragraph.height) / 2));
+    canvas.drawParagraph(
+      paragraph,
+      ui.Offset(0, (side - paragraph.height) / 2),
+    );
     final picture = recorder.endRecording();
     final img = await picture.toImage(64, 64);
     final data = await img.toByteData(format: ui.ImageByteFormat.png);
@@ -535,7 +582,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
           '/t',
           'REG_SZ',
           '/d',
-          '"${Platform.resolvedExecutable}"',
+          '"${Platform.resolvedExecutable}" $argSilent',
           '/f',
         ]);
       } else {
@@ -725,9 +772,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
           ),
         );
         if (conversationId.isNotEmpty) {
-          _androidNotifyIds
-              .putIfAbsent(conversationId, () => <int>[])
-              .add(nid);
+          _androidNotifyIds.putIfAbsent(conversationId, () => <int>[]).add(nid);
         }
       } catch (_) {}
     }

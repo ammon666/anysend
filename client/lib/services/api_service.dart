@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
+
 import 'package:http/http.dart' as http;
+
 import '../models/app_models.dart';
 
 class ApiService {
@@ -12,9 +14,9 @@ class ApiService {
       baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
 
   Map<String, String> _authHeaders(String token) => {
-        'Authorization': 'Bearer $token',
-        'Content-Type': 'application/json',
-      };
+    'Authorization': 'Bearer $token',
+    'Content-Type': 'application/json',
+  };
 
   Future<Map<String, dynamic>> fetchServerInfo(String serverUrl) async {
     final resp = await _client
@@ -27,7 +29,10 @@ class ApiService {
   }
 
   /// 上传头像（客户端已裁成正方形 256px 的 PNG 字节）
-  Future<Map<String, dynamic>> putAvatar(ClientSession session, Uint8List pngBytes) async {
+  Future<Map<String, dynamic>> putAvatar(
+    ClientSession session,
+    Uint8List pngBytes,
+  ) async {
     final resp = await _client
         .put(
           Uri.parse('${_normalize(session.serverUrl)}/api/v1/avatar'),
@@ -57,7 +62,9 @@ class ApiService {
     if (resp.statusCode != 200) {
       throw Exception('移除头像失败 (${resp.statusCode}): $body');
     }
-    return body.isEmpty ? <String, dynamic>{} : (jsonDecode(body) as Map<String, dynamic>);
+    return body.isEmpty
+        ? <String, dynamic>{}
+        : (jsonDecode(body) as Map<String, dynamic>);
   }
 
   /// 从绑定 Token（HS256 JWT）payload 中解析服务地址；无效返回 null
@@ -66,8 +73,8 @@ class ApiService {
     if (parts.length != 3) return null;
     try {
       final payload = jsonDecode(
-              utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))))
-          as Map<String, dynamic>;
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      ) as Map<String, dynamic>;
       final server = payload['server'] as String?;
       if (server == null || server.isEmpty) return null;
       return server;
@@ -140,10 +147,7 @@ class ApiService {
         .post(
           Uri.parse('${_normalize(session.serverUrl)}/api/v1/groups'),
           headers: _authHeaders(session.deviceToken),
-          body: jsonEncode({
-            'name': name,
-            'member_user_ids': memberUserIds,
-          }),
+          body: jsonEncode({'name': name, 'member_user_ids': memberUserIds}),
         )
         .timeout(const Duration(seconds: 8));
     if (resp.statusCode != 200) {
@@ -187,7 +191,9 @@ class ApiService {
         )
         .timeout(const Duration(seconds: 10));
     if (resp.statusCode != 200) {
-      throw Exception('发送失败 (${resp.statusCode}): ${utf8.decode(resp.bodyBytes)}');
+      throw Exception(
+        '发送失败 (${resp.statusCode}): ${utf8.decode(resp.bodyBytes)}',
+      );
     }
     return jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
   }
@@ -290,7 +296,9 @@ class ApiService {
   Future<void> ackBlob(ClientSession session, String blobId) async {
     await _client
         .post(
-          Uri.parse('${_normalize(session.serverUrl)}/api/v1/blobs/$blobId/ack'),
+          Uri.parse(
+            '${_normalize(session.serverUrl)}/api/v1/blobs/$blobId/ack',
+          ),
           headers: _authHeaders(session.deviceToken),
         )
         .timeout(const Duration(seconds: 8));
@@ -310,6 +318,35 @@ class ApiService {
         .toList();
   }
 
+  /// 直接 POST 到 Webhook 接收地址（Bearer Secret 鉴权，等价于 curl 用法）。
+  /// 返回 HTTP 状态码；-1 = 地址非法，0 = 请求异常。
+  Future<int> invokeWebhook(
+    WebhookEndpoint w, {
+    required String message,
+  }) async {
+    final uri = Uri.tryParse(w.invokeUrl.trim());
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return -1;
+    try {
+      final resp = await _client
+          .post(
+            uri,
+            headers: {
+              'Authorization': 'Bearer ${w.secret}',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'title': 'Anysend 测试',
+              'message': message,
+              'level': 'info',
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      return resp.statusCode;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   // ------------------------- Phase 2：群聊管理 / P2P 寻址上报 -------------------------
 
   Future<GroupInfo> updateGroup(
@@ -322,10 +359,7 @@ class ApiService {
         .patch(
           Uri.parse('${_normalize(session.serverUrl)}/api/v1/groups/$groupId'),
           headers: _authHeaders(session.deviceToken),
-          body: jsonEncode({
-            'name': ?name,
-            'member_user_ids': ?memberUserIds,
-          }),
+          body: jsonEncode({'name': ?name, 'member_user_ids': ?memberUserIds}),
         )
         .timeout(const Duration(seconds: 8));
     if (resp.statusCode != 200) {
@@ -344,7 +378,8 @@ class ApiService {
     final resp = await _client
         .post(
           Uri.parse(
-              '${_normalize(session.serverUrl)}/api/v1/groups/$groupId/members/$userId'),
+            '${_normalize(session.serverUrl)}/api/v1/groups/$groupId/members/$userId',
+          ),
           headers: _authHeaders(session.deviceToken),
         )
         .timeout(const Duration(seconds: 8));
@@ -364,7 +399,8 @@ class ApiService {
     final resp = await _client
         .delete(
           Uri.parse(
-              '${_normalize(session.serverUrl)}/api/v1/groups/$groupId/members/$userId'),
+            '${_normalize(session.serverUrl)}/api/v1/groups/$groupId/members/$userId',
+          ),
           headers: _authHeaders(session.deviceToken),
         )
         .timeout(const Duration(seconds: 8));
@@ -391,7 +427,9 @@ class ApiService {
   Future<void> leaveGroup(ClientSession session, String groupId) async {
     final resp = await _client
         .post(
-          Uri.parse('${_normalize(session.serverUrl)}/api/v1/groups/$groupId/leave'),
+          Uri.parse(
+            '${_normalize(session.serverUrl)}/api/v1/groups/$groupId/leave',
+          ),
           headers: _authHeaders(session.deviceToken),
         )
         .timeout(const Duration(seconds: 8));
@@ -401,7 +439,10 @@ class ApiService {
   }
 
   /// 上报本设备的 iroh endpoint id（P2P 寻址）。
-  Future<void> updateMyEndpoint(ClientSession session, String endpointId) async {
+  Future<void> updateMyEndpoint(
+    ClientSession session,
+    String endpointId,
+  ) async {
     final resp = await _client
         .put(
           Uri.parse('${_normalize(session.serverUrl)}/api/v1/me/endpoint'),

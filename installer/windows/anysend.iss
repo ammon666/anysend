@@ -69,5 +69,10 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 ; 安装结束即自动拉起新版本（/SILENT 静默升级同样执行，保证替换后无缝重启）
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait
 
+[Registry]
+; 开机自启由应用自己写当前用户 Run 项（HKCU...\Run\Anysend，值里带 --silent）。
+; 安装器不创建该项，只在卸载时删除，避免留下指向已卸载 exe 的失效启动项。
+Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Anysend"; Flags: dontcreatekey uninsdeletevalue
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\data"

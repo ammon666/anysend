@@ -238,7 +238,7 @@ Content-Type: application/json
 - **Phase 2（已完成，2026-12-27）**：
   - **P2P / iroh 传输**：新增 `rust_core/`（crate `anysend_iroh`，`cdylib` + `staticlib`），以 C ABI（`anysend_iroh_start` / `send` / `endpoint_id` / `stop`，事件回调 kind 1 就绪、2 收到信封、3 发送结果）暴露给客户端，`client/lib/services/p2p_service.dart` 用 `dart:ffi` 加载；未采用 `flutter_rust_bridge` 与 `iroh-blobs`。当前锁定 `iroh 0.35`，**尚未在 AMMON-PC 上编译验证**（本机无 Rust 工具链），首次 `cargo build --release` 需按 `rust_core/README.md` 的「可能需要调整的符号」清单核对 API。客户端经 `PUT /api/v1/me/endpoint` 上报 `iroh_endpoint_id`，服务端由 `/api/v1/directory` 下发；发送时先试 LAN，再试 P2P（超时即放弃并回退），最后走 Hub 在线转发 / 离线信箱；文件仍走 Hub blob。
   - **群管理**：服务端新增 `PATCH/DELETE /api/v1/groups/{group_id}`、`POST/DELETE /api/v1/groups/{group_id}/members/{user_id}`、`POST /api/v1/groups/{group_id}/leave`（仅群主 `created_by` 可改名、增删成员、解散，群主不能退群）；客户端新增建群、改名、成员增删、退出与解散。
-  - **系统集成**：Windows 托盘常驻（最小化到托盘、托盘右键菜单、关闭到托盘）、原生 Toast 通知、开机自启（写当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Anysend` 项）；Android 前台保活服务（`flutter_foreground_task`，类型 `remoteMessaging`）、本地通知（`flutter_local_notifications`，含通知权限）、分享菜单接收（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`，`*/*`，文本与文件）。`android/app/build.gradle.kts` 开启 core library desugaring 与 multidex。
+  - **系统集成**：Windows 托盘常驻（最小化到托盘、托盘右键菜单、关闭到托盘）、原生 Toast 通知、开机自启（写当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Anysend` 项，值为 `"<exe 路径>" --silent`：开机登录后静默进托盘、不弹主窗口，托盘菜单「显示主窗口」随时唤出；关闭开关或卸载安装版都会删除该启动项）；Android 前台保活服务（`flutter_foreground_task`，类型 `remoteMessaging`）、本地通知（`flutter_local_notifications`，含通知权限）、分享菜单接收（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`，`*/*`，文本与文件）。`android/app/build.gradle.kts` 开启 core library desugaring 与 multidex。
   - **体验增强**：消息搜索、图片/视频缩略图（`fc_native_video_thumbnail`）、系统打开附件（`open_filex`）、桌面端拖拽发送（`desktop_drop`）。
 - **v2 改造（已完成，2026-12-28）**：
   - **账号体系重做**：全新 schema（`users` / `devices` / `invite_codes` / `binding_tokens` 等，`user_version=2`，旧库整库重建）；注册只认数据库邀请码（`/register` 页 + `POST /api/v1/web/register`），默认关闭注册，`ADMIN_TOKEN` 注册后门彻底删除。
@@ -343,3 +343,31 @@ Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代�
 | `client/lib/widgets/user_avatar.dart` | 新增 `AvatarCache.warmUp()` / `prime()` / `_primeDecode()`；`UserAvatar` 增加在途占位、`AnimatedSwitcher` 淡入、换人清空 |
 | `client/lib/services/anysend_controller.dart` | `init()` 里读缓存目录后补 `_syncSelfAvatar()` 并 `await _warmAvatars()`；新增 `_warmAvatars()`；`uploadAvatar()` 种入本地字节 |
 | `docs/DESIGN.md` | 新增 §3.2 头像体系；更新记录补充设备名显示与头像跳变修复 |
+
+### 会话列表回归修复与开机静默自启（2026-12-29，v1.1.6+17）
+
+**现象**：v1.1.5+16 首页「消息」区每条会话只剩一个头像，名称/摘要/时间/未读角标全部不可见，个人 Webhook 条目也随之消失。
+
+**根因**：为做左滑操作，`_buildListPane` 里每条会话被包成 `ClipRect > Stack`，而 Stack 的前景与动作区**都是** `Positioned.fill`。Flutter 的 `RenderStack` 在所有子节点都定位时会取 `constraints.biggest` 作为自身尺寸；`ListView` 给行的交叉轴高度约束是无界的，于是行高塌陷为 0，只有靠 `IntrinsicHeight` 撑出的头像残影可见。1.1.5 把 Webhook 收件箱并入会话列表，因此一并隐身（服务端与数据都没动）。
+
+**修复**：
+
+| 文件 | 改动 |
+| --- | --- |
+| `client/lib/widgets/swipe_actions_row.dart` | 新增公开 `SwipeActionsRow`：前景为非定位子节点（`width: double.infinity`），动作区仍 `Positioned.fill` 靠右对齐，Stack 尺寸由前景决定，无限高约束下也能正确测量 |
+| `client/lib/screens/home_screen.dart` | 删除私有 `_SwipeActionsRow*`（仅 `home_screen.dart` 使用，无外部引用），改用公共组件 |
+| `client/test/swipe_actions_row_test.dart` | 新增两例：`BoxConstraints(maxHeight: double.infinity)` 下行高有限；拖拽后前景左移 68px 露出删除键 |
+| `client/lib/screens/settings_screen.dart` | Webhook 卡片每行加「发送测试通知」按钮，并补空态指引 |
+| `client/lib/services/api_service.dart` | 新增 `invokeWebhook()`：直接 POST 接收地址（`Authorization: Bearer <secret>`），返回 HTTP 状态码 |
+| `client/lib/services/anysend_controller.dart` | 新增 `testWebhook()`：状态码转中文失败原因，成功即 `syncPendingMessages()` + `refreshWebhooks()` |
+
+**Windows 开机静默启动**：分三层落地，任一层单独生效都不会漏。
+
+| 层 | 位置 | 作用 |
+| --- | --- | --- |
+| 启动参数 | `platform_shell_service.dart` 的 `PlatformShellService.argSilent`（`--silent`），`setAutoStartEnabled()` 写 Run 值，`_upgradeAutoStartValue()` 给 1.1.5 及更早的无参 Run 项补参数 | 自启项指向当前 exe 并带静默标记 |
+| 原生窗口 | `client/windows/runner/{main.cpp,flutter_window.h,flutter_window.cpp}`：解析 `--silent` 后以 `start_hidden=true` 构造窗口，`OnCreate` 的首帧回调跳过 `Show()` | 窗口从头到尾没显示过，不会闪一下 |
+| Dart 侧 | `main.dart` 置 `PlatformShellService.startSilent`；`_initWindows()` 先建托盘与通知、再做窗口握手（`ensureInitialized` 后 `hide()` 兜一层），静默时跳过更新弹窗 | 托盘优先就绪；若托盘初始化失败则回退显示窗口，避免「找不到入口」；窗口被隐藏期间收到文件时 `showMainWindow()` 自动唤出 |
+| 卸载清理 | `installer/windows/anysend.iss` 的 `[Registry]`（`ValueType: none` + `uninsdeletevalue`） | 不创建键、卸载时删除 `Anysend` 启动项 |
+
+**未做**：Android 开机自启。需要 `RECEIVE_BOOT_COMPLETED` 权限与前台服务（`flutter_foreground_task`）联动，Android 14+ 对后台启动前台服务有类型与时机限制，且无法在不重新签包实测的前提下保证「开机静默保活而不弹界面」。本轮只做 Windows，Android 端继续用「后台保活（前台服务）」开关。

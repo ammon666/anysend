@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../models/app_models.dart';
 import '../services/anysend_controller.dart';
 import '../services/avatar_service.dart';
 import '../utils/toast.dart';
@@ -24,12 +25,26 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _winContextRegistered = false;
+  String? _webhookTestId;
 
   @override
   void initState() {
     super.initState();
     widget.controller.refreshWebhooks();
     _loadWinStatus();
+  }
+
+  /// 用接收地址真推一条测试消息：通了就说明「服务端入库 + 通知下发」整条链路可用
+  Future<void> _testWebhook(WebhookEndpoint w) async {
+    if (_webhookTestId != null) return;
+    setState(() => _webhookTestId = w.webhookId);
+    final err = await widget.controller.testWebhook(w);
+    if (!mounted) return;
+    setState(() => _webhookTestId = null);
+    showAnysendToast(
+      context,
+      err == null ? '已推送测试通知，请到「Webhook 通知」会话或系统通知确认' : 'Webhook 测试失败：$err',
+    );
   }
 
   Future<void> _loadWinStatus() async {
@@ -139,15 +154,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('@${s.username}',
-                          style: const TextStyle(fontSize: 14)),
+                      Text(
+                        '@${s.username}',
+                        style: const TextStyle(fontSize: 14),
+                      ),
                       const SizedBox(height: 2),
                       Text(
                         hasCustom
                             ? '自定义头像（版本 v${c.myAvatarVersion}）'
                             : '未设置：按用户名自动生成',
                         style: TextStyle(
-                            fontSize: 12, color: cs.onSurfaceVariant),
+                          fontSize: 12,
+                          color: cs.onSurfaceVariant,
+                        ),
                       ),
                     ],
                   ),
@@ -183,7 +202,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               '正方形居中裁剪 · 最长边 256px · 输出 PNG · 上限 2MB\n'
               '一个账号一个头像，所有设备共享；对端只在版本变化时才重新下载。',
               style: TextStyle(
-                  fontSize: 11.5, color: cs.onSurfaceVariant, height: 1.5),
+                fontSize: 11.5,
+                color: cs.onSurfaceVariant,
+                height: 1.5,
+              ),
             ),
           ],
         ),
@@ -341,7 +363,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (c.webhooks.isEmpty)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 8),
-                        child: Text('暂无可用 Webhook（管理员可在 /admin 页创建）'),
+                        child: Text(
+                          '暂无可用 Webhook：请管理员在 /admin 页创建并绑定到你，'
+                          '回到本页下拉刷新即可看到接收地址',
+                        ),
                       )
                     else
                       ...c.webhooks.map(
@@ -351,15 +376,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           subtitle: SelectableText(
                             'URL: ${w.invokeUrl}\nBearer: ${w.secret}',
                           ),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.copy),
-                            onPressed: () => _copy(
-                              'curl -X POST "${w.invokeUrl}" '
-                                  '-H "Authorization: Bearer ${w.secret}" '
-                                  '-H "Content-Type: application/json" '
-                                  '-d \'{"title":"测试","message":"Hello Anysend"}\'',
-                              'curl 测试命令',
-                            ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: _webhookTestId == w.webhookId
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.send_rounded),
+                                tooltip: '发送测试通知',
+                                onPressed: _webhookTestId == null
+                                    ? () => _testWebhook(w)
+                                    : null,
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.copy),
+                                tooltip: '复制 curl 命令',
+                                onPressed: () => _copy(
+                                  'curl -X POST "${w.invokeUrl}" '
+                                      '-H "Authorization: Bearer ${w.secret}" '
+                                      '-H "Content-Type: application/json" '
+                                      '-d \'{"title":"测试","message":"Hello Anysend"}\'',
+                                  'curl 测试命令',
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -403,9 +449,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
-                          title: const Text('开机自启'),
-                          subtitle: const Text(
-                            '登录 Windows 后自动启动 Anysend（写入当前用户注册表 Run 项）',
+                          title: const Text('开机自启（静默进托盘）'),
+                          subtitle: Text(
+                            '登录 Windows 后自动启动，带 ${PlatformShellService.argSilent} 参数：'
+                            '只挂托盘不弹主窗口（写当前用户注册表 Run 项，免管理员权限；'
+                            '关闭开关或卸载时自动删除）',
                           ),
                           value: shell.autoStartEnabled,
                           onChanged: (v) async {
