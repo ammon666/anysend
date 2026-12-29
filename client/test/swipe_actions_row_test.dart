@@ -92,8 +92,10 @@ void main() {
       ),
     );
 
-    // 收起时前景贴左，整行宽度盖住按钮
-    expect(tester.getTopLeft(find.text('Webhook 通知')).dx, closeTo(0, 0.5));
+    // 文本在前景里水平居中，直接断言前景容器（带平移 transform）的坐标：
+    // 收起时贴左 dx=0，整行不透明宽度盖住右侧按钮
+    final foreground = find.byType(AnimatedContainer);
+    expect(tester.getTopLeft(foreground).dx, closeTo(0, 0.5));
 
     await tester.drag(find.text('Webhook 通知'), const Offset(-120, 0));
     await tester.pumpAndSettle();
@@ -101,7 +103,7 @@ void main() {
     expect(opened, isTrue);
     // 前景左移一个按钮宽度，右侧留出按钮区域
     expect(
-      tester.getTopLeft(find.text('Webhook 通知')).dx,
+      tester.getTopLeft(foreground).dx,
       closeTo(-SwipeActionsRow.actionWidth, 0.5),
     );
     expect(
