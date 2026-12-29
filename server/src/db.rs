@@ -380,6 +380,17 @@ pub fn bump_avatar_version(conn: &Connection, user_id: &str) -> SqlResult<i64> {
     )
 }
 
+/// 把版本号直接抬到指定值（只上调），用于跳过历史已发布过的版本号
+pub fn set_avatar_version(conn: &Connection, user_id: &str, version: i64) -> SqlResult<()> {
+    conn.execute(
+        "UPDATE users
+         SET avatar_version = ?1
+         WHERE user_id = ?2 AND COALESCE(avatar_version, 0) < ?1",
+        params![version, user_id],
+    )?;
+    Ok(())
+}
+
 /// 清空自定义头像：版本归零（客户端回落到用户名生成的默认头像），返回清理前的版本号
 pub fn reset_avatar_version(conn: &Connection, user_id: &str) -> SqlResult<i64> {
     let prev = conn

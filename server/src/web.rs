@@ -78,17 +78,38 @@ fn valid_user_id(user_id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// 清掉某用户的全部头像文件（换头像 / 移除头像 / 删号）
+/// 头像文件名里的版本号永不复用：移除头像会把版本归零，若下次上传又从 v1 开始，
+/// 旧 URL（Cache-Control: immutable，一年）会被浏览器/代理端缓存命中而显示旧图。
+/// 因此在头像目录留一个 `.hwm`（high-water mark）sidecar 记录已发布的最大版本号。
+fn avatar_hwm_path(dir: &std::path::Path, user_id: &str) -> std::path::PathBuf {
+    dir.join(format!("{user_id}.hwm"))
+}
+
+fn read_avatar_hwm(dir: &std::path::Path, user_id: &str) -> i64 {
+    std::fs::read_to_string(avatar_hwm_path(dir, user_id))
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(0)
+}
+
+/// 清掉某用户的全部头像图片（换头像 / 移除头像），保留 .hwm 版本号标记
 pub(crate) fn purge_avatars(state: &AppState, user_id: &str) {
     let Ok(entries) = std::fs::read_dir(&state.config.avatar_dir) else {
         return;
     };
     let prefix = format!("{}.", user_id);
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(&prefix) && name.ends_with(".png") {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// 删号：图片与版本号标记一起清掉（新用户 ID 是随机串，不会复用）
+pub(crate) fn purge_avatar_history(state: &AppState, user_id: &str) {
+    purge_avatars(state, user_id);
+    let _ = std::fs::remove_file(avatar_hwm_path(&state.config.avatar_dir, user_id));
 }
 
 fn avatar_404() -> Response {
@@ -122,8 +143,15 @@ async fn put_avatar(
             .db
             .lock()
             .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
-        db::bump_avatar_version(&conn, &user.user_id)
-            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        let mut v = db::bump_avatar_version(&conn, &user.user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let hwm = read_avatar_hwm(&state.config.avatar_dir, &user.user_id);
+        if v <= hwm {
+            v = hwm + 1;
+            db::set_avatar_version(&conn, &user.user_id, v)
+                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        v
     };
     std::fs::create_dir_all(&state.config.avatar_dir)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -131,6 +159,10 @@ async fn put_avatar(
     let name = avatar_object_name(&user.user_id, version);
     std::fs::write(state.config.avatar_dir.join(&name), &body)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let _ = std::fs::write(
+        avatar_hwm_path(&state.config.avatar_dir, &user.user_id),
+        version.to_string(),
+    );
     state
         .presence
         .broadcast_profile(&user.user_id, version)

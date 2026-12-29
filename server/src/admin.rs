@@ -213,7 +213,7 @@ async fn admin_delete_user(
     let deleted_users = conn
         .execute("DELETE FROM users WHERE user_id = ?1", [&user_id])
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    crate::web::purge_avatars(&state, &user_id);
+    crate::web::purge_avatar_history(&state, &user_id);
     Ok(Json(json!({
         "ok": true,
         "deleted_users": deleted_users,
