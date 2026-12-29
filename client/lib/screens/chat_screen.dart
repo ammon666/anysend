@@ -214,6 +214,9 @@ class _ChatScreenState extends State<ChatScreen> {
             Positioned.fill(
               child: GestureDetector(
                 onTap: () => Navigator.of(ctx).pop(),
+                // 查看器内同样支持长按（手机）/右键（桌面）保存
+                onLongPress: () => _viewerSave(m, offer, fullFuture),
+                onSecondaryTapUp: (_) => _viewerSave(m, offer, fullFuture),
                 child: InteractiveViewer(
                   maxScale: 5,
                   child: Center(
@@ -295,10 +298,20 @@ class _ChatScreenState extends State<ChatScreen> {
             SafeArea(
               child: Align(
                 alignment: Alignment.topRight,
-                child: IconButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  color: Colors.white,
-                  icon: const Icon(Icons.close_rounded),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      onPressed: () => _viewerSave(m, offer, fullFuture),
+                      color: Colors.white,
+                      icon: const Icon(Icons.save_alt_rounded),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      color: Colors.white,
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -306,6 +319,18 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
     );
+  }
+
+  /// 查看器内保存入口：等原图就绪后弹确认菜单，确认才写盘（平时只留在私有缓存）
+  Future<void> _viewerSave(
+    ChatMessage m,
+    FileOffer offer,
+    Future<String?> fullFuture,
+  ) async {
+    final fp = await fullFuture;
+    if (fp == null || fp.isEmpty) return;
+    if (!mounted) return;
+    await _showImageActions(m, offer, fp);
   }
 
   Widget _viewerErrorWidget() => const Padding(

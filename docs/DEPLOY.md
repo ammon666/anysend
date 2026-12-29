@@ -350,3 +350,14 @@ curl -s -b /tmp/anysend_admin.cookie -X POST -H "Content-Type: application/json"
 | 投递校验 | `send_message` 校验发件人公钥与收件设备归属，伪造发件人/跨用户投递被拒。 |
 | Webhook secret | 列表只显示掩码（前 4 后 4），完整值仅创建响应一次性返回。 |
 | 客户端 | WS 断线指数退避重连；失败文本消息点按重发；Windows 托盘右键弹出菜单（打开主窗口 / 开机自启开关 / 退出）。 |
+
+## 十四、 更新记录（2026-12-30：v1.1.9+20 Windows 安装体验与托盘修复）
+
+| 变更 | 结果 |
+| :--- | :--- |
+| 任务栏图标 | runner 显式 `WM_SETICON`，任务栏按钮恢复 Anysend 图标（部分 Win11 下仅窗口类图标不生效）。 |
+| 安装时防火墙放行 | 安装器 `[Run]` 以 runas 执行 `netsh add rule name="AnysendLAN"`（一次 UAC）；已有规则或 `/SILENT` 静默升级自动跳过；规则按固定安装路径持久生效，卸载时清理。 |
+| 安装时右键菜单 | 安装器写 HKCU 二级子菜单与 `{sendto}\Anysend\` 快捷方式，覆盖安装/升级幂等重写、始终指向新 exe；卸载随父键清理。 |
+| 应用内防火墙按钮 | 改用 `Start-Process netsh -ArgumentList @(...)` 提权，修复旧实现 cmd 引号二次解析导致 UAC 不弹、规则写不上的问题。 |
+| 托盘角标 | 打开会话改为已读后同步，读完未读数实时下降；收到新消息托盘红蓝闪烁提示后恢复。 |
+| 图片保存 | 查看器新增长按/右键/保存按钮，确认后写入下载\Anysend（Windows）或相册 Anysend 分组（Android）；平时仅私有缓存，不进图库。 |

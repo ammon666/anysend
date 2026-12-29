@@ -110,21 +110,22 @@ class WindowsIntegrationService {
     }
   }
 
-  /// 添加入站放行规则。per-user 安装器没有管理员权限，无法在安装时写防火墙，
-  /// 因此这里弹 UAC 提权执行 netsh（用户点「是」一次即可，规则永久生效）。
+  /// 添加入站放行规则（安装器已默认注册，此为兜底入口）。
+  /// 弹 UAC 提权执行 netsh（用户点「是」一次即可，规则永久生效）。
   static Future<bool> addLanFirewallRule() async {
     if (!Platform.isWindows) return false;
     final exe = Platform.resolvedExecutable.replaceAll('"', '');
-    final inner =
-        'netsh advfirewall firewall add rule name="$_fwRuleName" dir=in '
-        'action=allow program="$exe" enable=yes profile=any';
     try {
+      // Start-Process 直接拉起 netsh 并用参数数组传参，绕开 cmd 二次引号解析；
+      // 旧实现走 cmd /c 单字符串，引号被吃掉导致 netsh 静默失败、UAC 也不弹。
+      final exeEsc = exe.replaceAll("'", "''");
       final res = await Process.run('powershell', [
         '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
         '-Command',
-        "Start-Process cmd -ArgumentList '/c $inner' -Verb RunAs -Wait",
+        "Start-Process netsh -ArgumentList @('advfirewall','firewall','add','rule',"
+        "'name=$_fwRuleName','dir=in','action=allow',"
+        "'program=$exeEsc','enable=yes','profile=any') "
+        '-Verb RunAs -Wait',
       ]);
       if (res.exitCode != 0) return false;
       // Start-Process -Wait 只等 cmd 拉起，netsh 写规则是异步的，稍候复查

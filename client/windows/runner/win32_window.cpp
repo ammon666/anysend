@@ -146,6 +146,23 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
 
+  // 任务栏/标题栏图标：部分 Win11 版本下仅窗口类图标不生效，
+  // 显式 WM_SETICON 保证任务栏按钮带 Anysend 图标（hide/show 后仍保留）。
+  HICON icon_big = static_cast<HICON>(LoadImage(
+      GetModuleHandle(nullptr), MAKEINTRESOURCE(IDI_APP_ICON), IMAGE_ICON,
+      GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
+      LR_DEFAULTCOLOR));
+  if (icon_big) {
+    SendMessage(window, WM_SETICON, ICON_BIG, (LPARAM)icon_big);
+  }
+  HICON icon_small = static_cast<HICON>(LoadImage(
+      GetModuleHandle(nullptr), MAKEINTRESOURCE(IDI_APP_ICON), IMAGE_ICON,
+      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+      LR_DEFAULTCOLOR));
+  if (icon_small) {
+    SendMessage(window, WM_SETICON, ICON_SMALL, (LPARAM)icon_small);
+  }
+
   return OnCreate();
 }
 

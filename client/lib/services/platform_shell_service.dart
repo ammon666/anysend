@@ -352,6 +352,8 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     if (!_isDesktopWindows) return;
     if (_isWindowFocused) return;
     _flashTaskbar();
+    // 窗口不在前台时托盘图标闪烁提示（红蓝交替几次后恢复角标/原图标）
+    unawaited(flashTrayIncoming());
   }
 
   /// 由 controller 同步未读总量：Windows 刷新托盘角标，
@@ -382,6 +384,40 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   }
 
   int _hwndCache = 0;
+
+  Timer? _trayFlashTimer;
+  String _badgeIconPath = 'assets/tray_icon.ico';
+
+  /// 收到新消息：托盘图标红蓝交替闪烁约 2.5s，结束后恢复原角标状态。
+  /// 收到新角标同步时会被打断，以最新状态为准。
+  Future<void> flashTrayIncoming() async {
+    if (!_isDesktopWindows || !_trayReady) return;
+    try {
+      _trayFlashTimer?.cancel();
+      final base = _badgeIconPath;
+      final flashPath = await _writeTrayBadgePngFile(
+        unreadCount,
+        const ui.Color(0xFFDC2626),
+        'anysend_tray_flash.png',
+      );
+      if (flashPath == null) return;
+      var tick = 0;
+      final timer = Timer.periodic(const Duration(milliseconds: 420), (t) async {
+        tick++;
+        final on = tick.isOdd;
+        try {
+          await tray.trayManager.setIcon(on ? flashPath : base);
+        } catch (_) {}
+        if (tick >= 6) {
+          t.cancel();
+          try {
+            await tray.trayManager.setIcon(base);
+          } catch (_) {}
+        }
+      });
+      _trayFlashTimer = timer;
+    } catch (_) {}
+  }
 
   /// 找主窗口句柄：先按窗口类名（不依赖标题，最稳），再按标题候选兜底。
   int _findMainWindow() {
@@ -448,33 +484,48 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   Future<void> _updateTrayBadge() async {
     if (!_isDesktopWindows || !_trayReady) return;
     try {
+      // 新的角标状态生效前，先停掉进行中的闪烁，避免旧计时器把图标改回去
+      _trayFlashTimer?.cancel();
       if (unreadCount <= 0) {
         _badgeActive = false;
-        await tray.trayManager.setIcon('assets/tray_icon.ico');
+        _badgeIconPath = 'assets/tray_icon.ico';
+        await tray.trayManager.setIcon(_badgeIconPath);
         await tray.trayManager.setToolTip('Anysend');
         return;
       }
       _badgeActive = true;
-      final bytes = await _renderTrayBadgePng(unreadCount);
-      if (bytes == null) return;
-      final tmp = await getTemporaryDirectory();
-      final f = File(p.join(tmp.path, 'anysend_tray_badge.png'));
-      await f.writeAsBytes(bytes, flush: true);
-      await tray.trayManager.setIcon(f.path);
+      final f = await _writeTrayBadgePngFile(
+        unreadCount,
+        const ui.Color(0xFF2563EB),
+        'anysend_tray_badge.png',
+      );
+      if (f == null) return;
+      _badgeIconPath = f;
+      await tray.trayManager.setIcon(f);
       await tray.trayManager.setToolTip('Anysend ($unreadCount 条未读)');
     } catch (e) {
       debugPrint('tray badge update failed: $e');
     }
   }
 
-  Future<Uint8List?> _renderTrayBadgePng(int count) async {
+  /// 渲染角标 PNG 并写到临时目录，返回文件路径（失败返回 null）
+  Future<String?> _writeTrayBadgePngFile(int count, ui.Color color, String name) async {
+    final bytes = await _renderTrayBadgePng(count, color);
+    if (bytes == null) return null;
+    final tmp = await getTemporaryDirectory();
+    final f = File(p.join(tmp.path, name));
+    await f.writeAsBytes(bytes, flush: true);
+    return f.path;
+  }
+
+  Future<Uint8List?> _renderTrayBadgePng(int count, ui.Color color) async {
     const side = 64.0;
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder, ui.Rect.fromLTWH(0, 0, side, side));
     canvas.drawCircle(
       const ui.Offset(side / 2, side / 2),
       side / 2 - 1,
-      ui.Paint()..color = const ui.Color(0xFF2563EB),
+      ui.Paint()..color = color,
     );
     final label = count > 99 ? '99+' : '$count';
     final fontSize = label.length > 2 ? 20.0 : (label.length > 1 ? 26.0 : 30.0);

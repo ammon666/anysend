@@ -206,8 +206,9 @@ class AnysendController extends ChangeNotifier {
     clearConversationNotifications(conversationId);
     final mark = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
     final newest = lastActivityAt(conversationId);
-    _syncUnreadBadge();
     if (convs.markRead(conversationId, newest > mark ? newest : mark)) {
+      // 已读水位推进后再同步角标，保证「读完一批」后托盘数字实时下降
+      _syncUnreadBadge();
       _notifySoon();
     }
   }

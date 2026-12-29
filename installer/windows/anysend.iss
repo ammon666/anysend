@@ -64,8 +64,14 @@ Source: "{#SrcDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cre
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+; 「发送到」目录同样做成二级子菜单（与应用内注册保持一致）
+Name: "{sendto}\Anysend\发送给自己"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--send-self ""%1"""
+Name: "{sendto}\Anysend\发送给…"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--send-pick ""%1"""
 
 [Run]
+; 防火墙放行：安装时默认执行（弹一次 UAC）。规则按 exe 路径持久生效，
+; 升级路径固定不变，已有规则时 Check 跳过；/SILENT 静默升级时 runas 条目自动跳过。
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""AnysendLAN"" dir=in action=allow program=""{app}\{#MyAppExeName}"" enable=yes profile=any"; Flags: runas; RunOnceId: "AddFwRule"; Check: FirewallNeedsAdd
 ; 安装结束即自动拉起新版本（/SILENT 静默升级同样执行，保证替换后无缝重启）
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait
 
@@ -74,5 +80,46 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait
 ; 安装器不创建该项，只在卸载时删除，避免留下指向已卸载 exe 的失效启动项。
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Anysend"; Flags: dontcreatekey uninsdeletevalue
 
+[Registry]
+; 经典右键二级子菜单（HKCU，无需管理员；与应用内 registerContextMenu 一致）
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend"; ValueType: string; ValueName: ""; ValueData: "发送到 Anysend"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\SendSelf"; ValueType: string; ValueName: ""; ValueData: "发送给自己"
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\SendSelf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --send-self ""%1"""
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\SendPick"; ValueType: string; ValueName: ""; ValueData: "发送给…"
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\SendPick"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\SendPick\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --send-pick ""%1"""
+; 清掉旧版单层命令，避免父项变成可直接点击的叶子项
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\command"; ValueType: none; Flags: deletekey
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\data"
+
+[Code]
+// 已有同名放行规则时不再重复添加（避免每次交互式升级都弹 UAC）
+function FirewallNeedsAdd: Boolean;
+var
+  R: Integer;
+begin
+  Exec(ExpandConstant('{sys}\netsh.exe'),
+    'advfirewall firewall show rule name="AnysendLAN"', '', SW_HIDE,
+    ewWaitUntilTerminated, R);
+  Result := R <> 0;
+end;
+
+// 卸载时清理防火墙放行规则（弹一次 UAC，用户取消则跳过不阻塞卸载）
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  R: Integer;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    try
+      ShellExec('runas', ExpandConstant('{sys}\netsh.exe'),
+        'advfirewall firewall delete rule name="AnysendLAN" dir=in', '',
+        SW_HIDE, ewWaitUntilTerminated, R);
+    except
+      // 用户拒绝 UAC：继续卸载，规则留待手动清理
+    end;
+  end;
+end;

@@ -421,3 +421,15 @@ Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代�
 - **R1 重连退避**：WS 断线重连从固定 4s 改为指数退避 + ±20% 抖动（4s→8→16→…封顶 30s），收到服务端任何回包即重置计数。
 - **R2 失败文本重发**：自己发的文本消息失败后状态行变红显示「发送失败，点按重发」，点按复用原 msgId 重新加密投递（投递流程抽为 `_startTextDelivery`，新消息与重发共用）；文件消息重发待 R4 流式化改造。
 - **Windows 托盘右键菜单修复（本轮新增需求）**：tray_manager 0.8+ 只在 Linux 自动弹出右键菜单，Windows 必须显式 `popUpContextMenu()`——此前从未调用，右键永远没有菜单（「托盘找不到退出入口」的根因）。现右键弹出「打开主窗口 / 开机自启：已开启|已关闭 / 退出 Anysend」；自启项实时反映状态、点击即切换；「退出」走既有 `quitApp()`（停前台服务、断连、清托盘与通知后退出进程）。
+
+### Windows 任务栏图标、安装时注册、托盘闪烁与图片保存（2026-12-30，v1.1.9+20）
+
+Windows 实测反馈 4 项，最终行为如下：
+
+- **任务栏图标**：runner 创建窗口后显式 `WM_SETICON`（ICON_BIG/ICON_SMALL，取 `IDI_APP_ICON`）。此前只依赖窗口类 `hIcon`，部分 Win11 版本下不生效，任务栏按钮无图标；显式设置后 hide/show、静默启动均保留。
+- **防火墙与右键菜单改到安装时注册**（安装器 `installer/windows/anysend.iss`）：
+  - 防火墙：`[Run]` 里 `netsh advfirewall firewall add rule name="AnysendLAN" ... program="{app}\anysend_client.exe"`，`Flags: runas` 弹一次 UAC；`Check: FirewallNeedsAdd` 保证已有同名规则时跳过（幂等）；安装路径固定为 `{localappdata}\Programs\Anysend`，升级路径不变、规则持续有效，`/SILENT` 自动更新时 runas 条目自动跳过不弹窗；卸载时 `CurUninstallStepChanged` 用 runas `netsh delete rule` 清理（用户取消 UAC 不阻塞卸载）。
+  - 右键菜单：`[Registry]` 写 HKCU `Software\Classes\*\shell\Anysend` 二级子菜单（发送给自己 / 发送给…，command 指向当前 exe），父键 `uninsdeletekey` 卸载整棵清理；同时写旧版单层 `command` 键的 deletekey 兜底。[Icons] 在 `{sendto}\Anysend\` 下创建「发送给自己 / 发送给…」快捷方式。覆盖安装/升级时每次重写，始终指向新版本 exe。
+  - 应用内「防火墙放行」按钮保留为兜底并修复：改用 PowerShell `Start-Process netsh -ArgumentList @(...)` 直接提权，旧实现 `cmd /c` 单字符串引号被二次解析吃掉，导致 netsh 静默失败且 UAC 不弹。
+- **托盘角标实时刷新与新消息闪烁**：`openConversation` 里角标同步从 `markRead` 之前移到之后（旧顺序导致读完未读数下降但角标永远不变）；收到新消息且窗口不在前台时，托盘图标红蓝角标交替闪烁约 2.5s 后恢复（`flashTrayIncoming`，420ms/次 × 6），角标同步或清零会打断闪烁并直接生效。
+- **图片查看器保存入口**：图片平时只存应用私有预览缓存（`%TEMP%`/cache 下 `anysend_preview`，不写系统相册/下载目录，行为与 v1.1.7 一致）；全屏查看器新增长按（手机）、右键（桌面）与右上角保存按钮，三者都弹「保存到下载\Anysend（Windows）/ 保存到相册（Android）」确认框，确认后才写盘（Android 走 `Gal.putImage` 相册 Anysend 分组）。
