@@ -247,15 +247,16 @@ async fn admin_batch_users(
     if !matches!(action, "reset_password" | "disable" | "enable" | "delete") {
         return Err(api_err(StatusCode::BAD_REQUEST, "未知操作"));
     }
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
     let mut affected = 0usize;
     let mut kick_device_ids: Vec<String> = Vec::new();
     // A1（阿蒙确认的妥协方案）：重置为随机临时密码；明文暂存 temp_password 供管理页
     // 查看/复制，用户重新改密成功后清除。日志只记动作，不落明文。
     let mut temp_passwords: Vec<serde_json::Value> = Vec::new();
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
     for id in &req.user_ids {
         let n = match action {
             "reset_password" => {
@@ -309,7 +310,7 @@ async fn admin_batch_users(
         };
         affected += n as usize;
     }
-    drop(conn);
+    }
     // 批量删除用户的设备：踢下线（锁释放后再 await）
     for d in kick_device_ids {
         let _ = state.presence.drop_connection(&d).await;

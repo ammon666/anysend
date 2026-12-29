@@ -728,7 +728,7 @@ async fn change_password(
     headers: HeaderMap,
     State(state): State<AppState>,
     Json(req): Json<ChangePasswordRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let user = require_user_session(&headers, &state)?;
     validate_password(&req.new_password)?;
     {
@@ -847,19 +847,21 @@ async fn unbind_my_device(
     Path(device_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let _user = owned_device(&headers, &state, &device_id)?;
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
-    let purged = db::purge_device_offline_messages(&conn, &device_id)
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let n = conn
-        .execute(
-            "DELETE FROM devices WHERE device_id = ?1",
-            rusqlite::params![device_id],
-        )
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    drop(conn);
+    let (purged, n) = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        let purged = db::purge_device_offline_messages(&conn, &device_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let n = conn
+            .execute(
+                "DELETE FROM devices WHERE device_id = ?1",
+                rusqlite::params![device_id],
+            )
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        (purged, n)
+    };
     // 解绑即下线：先发撤销事件（客户端清本地库回绑定页），再强制断开该设备的 WS
     let _ = state
         .presence
