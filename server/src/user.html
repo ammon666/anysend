@@ -59,7 +59,11 @@
 <body>
 <div class="wrap">
   <!-- 登录 -->
-  <div class="card" id="login-card">
+  <!-- 会话检查中：先读会话再决定渲染，避免刷新时先闪登录页 -->
+  <div class="card" id="loading-card" style="text-align:center;padding:28px 0">
+    <p class="sub" style="margin:0">正在检查登录状态…</p>
+  </div>
+  <div class="card" id="login-card" style="display:none">
     <h1>Anysend 个人中心</h1>
     <p class="sub">用用户名和密码登录，管理账号与设备。</p>
     <div class="err" id="login-err"></div>
@@ -165,6 +169,20 @@
 function fmtTs(ts) { return ts ? new Date(ts * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '-'; }
 const $ = (id) => document.getElementById(id);
 function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+function escAttr(s) { return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+
+// A2（审查报告）：所有含用户可控数据的按钮一律 data-* 传参 + 全局事件委托，
+// 禁止把设备名/ID 内插进 onclick 字符串（存储型 XSS）
+document.addEventListener('click', (ev) => {
+  const el = ev.target.closest('[data-act]');
+  if (!el) return;
+  const a = el.dataset;
+  if (a.act === 'copyDevToken') copyDevToken(el, a.id);
+  else if (a.act === 'renameDev') renameDev(a.id, a.name);
+  else if (a.act === 'unbindDev') unbindDev(a.id, a.name);
+  else if (a.act === 'revokeTok') revokeTok(a.id);
+  else if (a.act === 'copyTok') copyTok(el);
+});
 function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 3000);
@@ -198,6 +216,7 @@ function showPanel(which) {
   $('login-card').style.display = which === 'login' ? '' : 'none';
   $('force-card').style.display = which === 'force' ? '' : 'none';
   $('main').style.display = which === 'main' ? '' : 'none';
+  $('loading-card').style.display = which === 'loading' ? '' : 'none';
 }
 
 async function refresh() {
@@ -223,9 +242,9 @@ function renderDevices(list) {
       <div class="meta">${esc(d.platform)} · ${d.online ? '在线' : '离线'} · 活跃 ${fmtTs(d.last_seen_at)} · <code>${esc(d.device_id)}</code></div>
     </div>
     <div class="ops">
-      <button class="ghost small" onclick="copyDevToken(this,'${esc(d.device_id)}')">复制Token</button>
-      <button class="ghost small" onclick="renameDev('${esc(d.device_id)}','${esc(d.device_name)}')">改名</button>
-      <button class="danger small" onclick="unbindDev('${esc(d.device_id)}','${esc(d.device_name)}')">解绑</button>
+      <button class="ghost small" data-act="copyDevToken" data-id="${escAttr(d.device_id)}">复制Token</button>
+      <button class="ghost small" data-act="renameDev" data-id="${escAttr(d.device_id)}" data-name="${escAttr(d.device_name)}">改名</button>
+      <button class="danger small" data-act="unbindDev" data-id="${escAttr(d.device_id)}" data-name="${escAttr(d.device_name)}">解绑</button>
     </div>
   </div>`).join('');
   $('dev-sel-all').checked = false;
@@ -285,7 +304,7 @@ async function loadTokens() {
       <div>设备名 <strong>${esc(t.device_name)}</strong>
         <div class="meta">生成 ${fmtTs(t.created_at)} · 过期 ${fmtTs(t.expire_at)} · Token ID <code>${esc(t.token_id)}</code></div>
       </div>
-      <button class="danger small" onclick="revokeTok('${esc(t.token_id)}')">作废</button>
+      <button class="danger small" data-act="revokeTok" data-id="${escAttr(t.token_id)}">作废</button>
     </div>`).join('');
   } catch (e) { $('tok-list').innerHTML = '<p class="sub">（读取失败）</p>'; }
 }
@@ -303,7 +322,7 @@ $('gen-btn').addEventListener('click', async () => {
     const data = await api('/api/v1/user/binding-tokens', { method: 'POST', body: JSON.stringify({ device_name: name }) });
     $('bind-result').innerHTML = '<div class="token-box" id="tok-code">' + esc(data.token) + '</div>' +
       '<p class="sub" style="margin-top:8px">完整 Token 只显示这一次，请立即复制到目标设备。</p>' +
-      '<button class="ghost small" onclick="copyTok(this)">复制 Token</button>';
+      '<button class="ghost small" data-act="copyTok">复制 Token</button>';
     $('bind-device-name').value = '';
     toast('Token 已生成');
     loadTokens();
@@ -470,8 +489,14 @@ $('avatar-file').addEventListener('change', (ev) => {
   ev.target.value = '';
 });
 
+showPanel('loading');
 (async () => {
-  try { await refresh(); } catch (e) { showPanel('login'); }
+  try {
+    await refresh();
+  } catch (e) {
+    showPanel('login');
+    if (e && e.message) { $('login-err').textContent = e.message; }
+  }
 })();
 </script>
 </body>

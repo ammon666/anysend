@@ -291,6 +291,8 @@ pub struct AdminUserRow {
     pub device_count: i64,
     pub message_count: i64,
     pub avatar_version: i64,
+    /// 管理员已重置密码且用户尚未改密：管理页显示「临时密码」按钮
+    pub has_temp_password: bool,
 }
 
 #[derive(Debug, Serialize)]

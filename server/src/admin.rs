@@ -13,6 +13,7 @@ use crate::models::{
 };
 use crate::AppState;
 use axum::extract::{Path, State};
+use uuid::Uuid;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect};
 use axum::routing::{delete, get, patch, post};
@@ -44,6 +45,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/stats", get(admin_stats))
         .route("/api/v1/admin/users", get(admin_list_users))
         .route("/api/v1/admin/users/batch", post(admin_batch_users))
+        .route(
+            "/api/v1/admin/users/{user_id}/temp-password",
+            get(admin_get_temp_password),
+        )
         .route("/api/v1/admin/devices", get(admin_list_devices))
         .route(
             "/api/v1/admin/users/{user_id}",
@@ -158,7 +163,8 @@ async fn admin_list_users(
                     (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.user_id) AS device_count,
                     (SELECT COUNT(*) FROM offline_messages m WHERE m.to_device_id IN
                         (SELECT device_id FROM devices WHERE user_id = u.user_id)) AS message_count,
-                    COALESCE(u.avatar_version, 0)
+                    COALESCE(u.avatar_version, 0),
+                    u.temp_password IS NOT NULL AS has_temp_password
              FROM users u
              ORDER BY u.created_at ASC",
         )
@@ -174,6 +180,7 @@ async fn admin_list_users(
                 device_count: r.get(5)?,
                 message_count: r.get(6)?,
                 avatar_version: r.get(7)?,
+                has_temp_password: r.get(8)?,
             })
         })
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -245,13 +252,33 @@ async fn admin_batch_users(
         .lock()
         .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
     let mut affected = 0usize;
+    let mut kick_device_ids: Vec<String> = Vec::new();
+    // A1（阿蒙确认的妥协方案）：重置为随机临时密码；明文暂存 temp_password 供管理页
+    // 查看/复制，用户重新改密成功后清除。日志只记动作，不落明文。
+    let mut temp_passwords: Vec<serde_json::Value> = Vec::new();
     for id in &req.user_ids {
         let n = match action {
             "reset_password" => {
-                db::update_password(&conn, id, &db::hash_password("123456"))
+                let full = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+                let temp = full[..12].to_string();
+                db::update_password(&conn, id, &db::hash_password(&temp))
+                    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                db::set_temp_password(&conn, id, Some(&temp))
+                    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                db::bump_pw_version(&conn, id)
                     .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
                 db::admin_set_must_change_password(&conn, id, true)
-                    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                if let Ok(Some(username)) = conn.query_row(
+                    "SELECT username FROM users WHERE user_id = ?1",
+                    rusqlite::params![id],
+                    |r| r.get::<_, Option<String>>(0),
+                ) {
+                    temp_passwords.push(serde_json::json!({
+                        "user_id": id, "username": username, "temp_password": temp
+                    }));
+                }
+                1
             }
             "disable" => db::admin_set_user_disabled(&conn, id, true)
                 .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
@@ -273,6 +300,7 @@ async fn admin_batch_users(
                     n += conn
                         .execute("DELETE FROM devices WHERE device_id = ?1", [&d])
                         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                    kick_device_ids.push(d);
                 }
                 let _ = db::purge_user_webhooks(&conn, id);
                 conn.execute("DELETE FROM users WHERE user_id = ?1", [id])
@@ -281,8 +309,53 @@ async fn admin_batch_users(
         };
         affected += n as usize;
     }
+    drop(conn);
+    // 批量删除用户的设备：踢下线（锁释放后再 await）
+    for d in kick_device_ids {
+        let _ = state.presence.drop_connection(&d).await;
+    }
     tracing::info!("管理后台批量操作: action={} 用户数={} affected={}", action, req.user_ids.len(), affected);
-    Ok(Json(json!({ "ok": true, "affected": affected })))
+    Ok(Json(
+        json!({ "ok": true, "affected": affected, "temp_passwords": temp_passwords }),
+    ))
+}
+
+/// 管理页查看/复制重置后的临时明文密码。
+/// 用户改密成功后 temp_password 已清除，这里返回 404；查看/复制动作记日志（不含明文）。
+async fn admin_get_temp_password(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Path(user_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_admin_session(&headers, &state.config)?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+    let (username, temp) = conn
+        .query_row(
+            "SELECT username, temp_password FROM users WHERE user_id = ?1",
+            rusqlite::params![user_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .map_err(|_| api_err(StatusCode::NOT_FOUND, "用户不存在"))?;
+    match temp {
+        Some(t) => {
+            tracing::info!(
+                "管理后台查看临时密码: user={}（查看/复制动作已记录，明文不写入日志）",
+                username
+            );
+            Ok(Json(json!({
+                "user_id": user_id,
+                "username": username,
+                "temp_password": t
+            })))
+        }
+        None => Err(api_err(
+            StatusCode::NOT_FOUND,
+            "该用户当前没有待更换的临时密码（已改密或未重置）",
+        )),
+    }
 }
 
 async fn favicon_ico() -> impl IntoResponse {
@@ -354,6 +427,16 @@ async fn admin_delete_device(
     let deleted = conn
         .execute("DELETE FROM devices WHERE device_id = ?1", [&device_id])
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    drop(conn);
+    // 删除设备同样踢下线
+    let _ = state
+        .presence
+        .send_json(
+            &device_id,
+            &serde_json::json!({ "event": "device_revoked", "reason": "admin_deleted" }),
+        )
+        .await;
+    let _ = state.presence.drop_connection(&device_id).await;
     Ok(Json(json!({ "ok": true, "deleted": deleted, "purged_messages": purged })))
 }
 
@@ -374,6 +457,10 @@ async fn admin_update_device(
             rusqlite::params![if req.disabled { 1 } else { 0 }, device_id],
         )
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if req.disabled {
+        drop(conn);
+        let _ = state.presence.drop_connection(&device_id).await;
+    }
     Ok(Json(json!({ "ok": true, "updated": updated })))
 }
 

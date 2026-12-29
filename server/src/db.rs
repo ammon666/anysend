@@ -106,8 +106,30 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
         }
     }
 
-    // v4：管理员批量操作所需列（旧库自动补列，保留数据）
+    // v4：管理员批量操作所需列（旧库自动补列，保留数据）。
+    // 仅在 users 表已存在时执行：全新库走下方 CREATE TABLE，避免对不存在的表 ALTER 报错。
     {
+        let users_exists: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        if !users_exists {
+            tracing::info!("users 表尚未创建，跳过 v4 补列（全新库由 CREATE TABLE 提供）");
+        }
+    }
+    {
+        let users_exists: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .unwrap_or(false);
         let has_col = |name: &str| -> bool {
             conn.query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = ?1",
@@ -117,22 +139,36 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
             .map(|n| n > 0)
             .unwrap_or(false)
         };
-        if !has_col("disabled") {
+        if users_exists && !has_col("disabled") {
             conn.execute_batch("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;")?;
             tracing::info!("users.disabled 列已补充");
         }
-        if !has_col("must_change_password") {
+        if users_exists && !has_col("must_change_password") {
             conn.execute_batch(
                 "ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;",
             )?;
             tracing::info!("users.must_change_password 列已补充");
         }
         // v4.1：用户头像版本号（非破坏性迁移，现有账号数据全部保留）
-        if !has_col("avatar_version") {
+        if users_exists && !has_col("avatar_version") {
             conn.execute_batch(
                 "ALTER TABLE users ADD COLUMN avatar_version INTEGER NOT NULL DEFAULT 0;",
             )?;
             tracing::info!("users.avatar_version 列已补充（保留现有账号）");
+        }
+    }
+        // v4.2：网页会话版本号。改密/重置密码后 +1，旧网页会话（JWT 带 pw 声明）全部失效
+        if users_exists && !has_col("pw_version") {
+            conn.execute_batch(
+                "ALTER TABLE users ADD COLUMN pw_version INTEGER NOT NULL DEFAULT 0;",
+            )?;
+            tracing::info!("users.pw_version 列已补充（网页会话版本，改密后旧会话失效）");
+        }
+        // v4.3：管理员重置密码的临时明文（审查报告 A1 + 阿蒙确认的妥协方案）。
+        // 重置后用户未重新改密前，管理页可查看/复制该临时明文；用户改密成功即清除，恢复只存哈希。
+        if users_exists && !has_col("temp_password") {
+            conn.execute_batch("ALTER TABLE users ADD COLUMN temp_password TEXT;")?;
+            tracing::info!("users.temp_password 列已补充（重置密码临时明文，用户改密后清除）");
         }
     }
 
@@ -147,7 +183,9 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
             created_at INTEGER NOT NULL,
             disabled INTEGER NOT NULL DEFAULT 0,
             must_change_password INTEGER NOT NULL DEFAULT 0,
-            avatar_version INTEGER NOT NULL DEFAULT 0
+            avatar_version INTEGER NOT NULL DEFAULT 0,
+            pw_version INTEGER NOT NULL DEFAULT 0,
+            temp_password TEXT
         );
 
         CREATE TABLE IF NOT EXISTS devices (
@@ -445,6 +483,50 @@ pub fn update_password(conn: &Connection, user_id: &str, password_hash: &str) ->
     )
 }
 
+/// 密码变更后递增网页会话版本；返回新版本号
+pub fn bump_pw_version(conn: &Connection, user_id: &str) -> SqlResult<i64> {
+    conn.execute(
+        "UPDATE users SET pw_version = pw_version + 1 WHERE user_id = ?1",
+        params![user_id],
+    )?;
+    let v: i64 = conn.query_row(
+        "SELECT pw_version FROM users WHERE user_id = ?1",
+        params![user_id],
+        |r| r.get(0),
+    )?;
+    Ok(v)
+}
+
+/// 记录/清除管理员重置密码的临时明文（None = 清除，用户改密成功后调用）
+pub fn set_temp_password(conn: &Connection, user_id: &str, temp: Option<&str>) -> SqlResult<usize> {
+    conn.execute(
+        "UPDATE users SET temp_password = ?2 WHERE user_id = ?1",
+        params![user_id, temp],
+    )
+}
+
+/// 读取临时明文（管理页「临时密码」按钮用；None = 无待改密临时密码）
+pub fn get_temp_password(conn: &Connection, user_id: &str) -> SqlResult<Option<String>> {
+    conn.query_row(
+        "SELECT temp_password FROM users WHERE user_id = ?1",
+        params![user_id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+}
+
+/// 当前网页会话版本号（用户不存在返回 0）
+pub fn get_pw_version(conn: &Connection, user_id: &str) -> SqlResult<i64> {
+    match conn.query_row(
+        "SELECT pw_version FROM users WHERE user_id = ?1",
+        params![user_id],
+        |r| r.get(0),
+    ) {
+        Ok(v) => Ok(v),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn admin_set_user_disabled(conn: &Connection, user_id: &str, disabled: bool) -> SqlResult<usize> {
     conn.execute(
         "UPDATE users SET disabled = ?1 WHERE user_id = ?2",
@@ -542,25 +624,6 @@ pub fn find_device_by_binding_token(conn: &Connection, token: &str) -> SqlResult
         },
     )
     .optional()
-}
-
-/// 恢复登录时更新设备凭据：轮换设备 Token、写入重装后重新生成的密钥与平台信息
-pub fn restore_device(
-    conn: &Connection,
-    device_id: &str,
-    platform: &str,
-    public_key: &str,
-    iroh_endpoint_id: Option<&str>,
-    token_hash: &str,
-) -> SqlResult<()> {
-    let now = Utc::now().timestamp();
-    conn.execute(
-        "UPDATE devices
-         SET platform = ?1, public_key = ?2, iroh_endpoint_id = ?3, token_hash = ?4, last_seen_at = ?5
-         WHERE device_id = ?6",
-        params![platform, public_key, iroh_endpoint_id, token_hash, now, device_id],
-    )?;
-    Ok(())
 }
 
 pub fn get_device_user_by_token(

@@ -85,14 +85,16 @@ pub fn require_admin_session(headers: &HeaderMap, cfg: &AppConfig) -> Result<(),
     }
 }
 
-/// /user 页面与用户 API 专用会话
-pub fn issue_user_session(cfg: &AppConfig, user_id: &str) -> Result<String, ApiError> {
+/// /user 页面与用户 API 专用会话。`pw_version` 是用户的网页会话版本号：
+/// 改密/重置密码后服务端递增，旧会话里的 `pw` 声明对不上即视为失效。
+pub fn issue_user_session(cfg: &AppConfig, user_id: &str, pw_version: i64) -> Result<String, ApiError> {
     let secret = jwt::derive_secret(&cfg.admin_token, "user-session");
     let now = chrono::Utc::now().timestamp();
     let payload = serde_json::json!({
         "v": 1,
         "purpose": "user-session",
         "sub": user_id,
+        "pw": pw_version,
         "iat": now,
         "exp": now + 24 * 3600,
     });
@@ -100,30 +102,43 @@ pub fn issue_user_session(cfg: &AppConfig, user_id: &str) -> Result<String, ApiE
     Ok(token)
 }
 
-/// 返回 user_id；无效/过期返回 None
-pub fn verify_user_session(headers: &HeaderMap, cfg: &AppConfig) -> Option<String> {
+/// 返回 (user_id, pw_version)；无效/过期返回 None。
+/// pw 声明缺失时按 0 处理（兼容旧会话），由 require_user_session 与库内版本比对。
+pub fn verify_user_session(headers: &HeaderMap, cfg: &AppConfig) -> Option<(String, i64)> {
     let token = extract_cookie(headers, USER_SESSION_COOKIE)?;
     let secret = jwt::derive_secret(&cfg.admin_token, "user-session");
     let payload = jwt::verify_token(&secret, &token)?;
     if payload.get("purpose").and_then(|v| v.as_str()) != Some("user-session") {
         return None;
     }
-    payload.get("sub").and_then(|v| v.as_str()).map(|s| s.to_string())
+    let user_id = payload.get("sub").and_then(|v| v.as_str())?.to_string();
+    let pw = payload.get("pw").and_then(|v| v.as_i64()).unwrap_or(0);
+    Some((user_id, pw))
 }
 
 pub fn require_user_session(
     headers: &HeaderMap,
     state: &AppState,
 ) -> Result<UserInfo, ApiError> {
-    let user_id = verify_user_session(headers, &state.config)
+    let (user_id, pw_claim) = verify_user_session(headers, &state.config)
         .ok_or_else(|| api_err(StatusCode::UNAUTHORIZED, "用户会话无效或已过期"))?;
     let conn = state
         .db
         .lock()
         .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
-    db::get_user_by_id(&conn, &user_id)
+    let user = db::get_user_by_id(&conn, &user_id)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .ok_or_else(|| api_err(StatusCode::UNAUTHORIZED, "用户不存在"))
+        .ok_or_else(|| api_err(StatusCode::UNAUTHORIZED, "用户不存在"))?;
+    // 密码改过 → 旧网页会话全部失效，必须重新登录
+    let cur_pw = db::get_pw_version(&conn, &user.user_id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if pw_claim != cur_pw {
+        return Err(api_err(
+            StatusCode::UNAUTHORIZED,
+            "密码已变更，请重新登录",
+        ));
+    }
+    Ok(user)
 }
 
 /// 用户级接口（头像等）：客户端 Bearer 设备 Token 或网页用户会话 Cookie 都接受

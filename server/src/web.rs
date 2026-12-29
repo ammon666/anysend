@@ -294,7 +294,7 @@ async fn web_register(
     let user = db::create_user(&conn, &username, &password_hash)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     tracing::info!("新用户注册成功: {} ({})", user.username, user.user_id);
-    let cookie = issue_user_session(&state.config, &user.user_id)?;
+    let cookie = issue_user_session(&state.config, &user.user_id, 0)?;
     let mut resp =
         (StatusCode::OK, Json(json!({ "ok": true, "user": user }))).into_response();
     if let Ok(v) = header::HeaderValue::from_str(&cookie_header(
@@ -323,18 +323,21 @@ async fn user_login(
     let (user, stored_hash) = pair
         .filter(|(_, hash)| db::verify_password(&req.password, hash))
         .ok_or_else(|| api_err(StatusCode::FORBIDDEN, "用户名或密码错误"))?;
-    let (disabled, must_change) = {
+    let (disabled, must_change, pw_version) = {
         let conn = state
             .db
             .lock()
             .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
-        db::get_user_flags(&conn, &user.user_id)
-            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        let flags = db::get_user_flags(&conn, &user.user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let pw = db::get_pw_version(&conn, &user.user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        (flags.0, flags.1, pw)
     };
     if disabled {
         return Err(api_err(StatusCode::FORBIDDEN, "账号已被管理员停用"));
     }
-    let cookie = issue_user_session(&state.config, &user.user_id)?;
+    let cookie = issue_user_session(&state.config, &user.user_id, pw_version)?;
     let mut resp = (StatusCode::OK, Json(json!({ "ok": true, "user": user, "must_change_password": must_change }))).into_response();
     if let Ok(v) = header::HeaderValue::from_str(&cookie_header(
         USER_SESSION_COOKIE,
@@ -441,27 +444,54 @@ async fn bind_device(
                 .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
                 .ok_or_else(|| api_err(StatusCode::FORBIDDEN, "绑定 Token 所属用户不存在"))?
         };
+        // K1 修复（审查报告）：恢复绑定一律生成全新 device_id，绝不复用旧 id，
+        // 避免新绑定继承旧设备的离线消息与历史状态。旧设备记录与离线队列一并清理。
+        let old_device_id = device.device_id.clone();
+        let device_name = device.device_name.clone();
         let device_token = format!("ast_{}", Uuid::new_v4().simple());
-        {
-            let conn = state
+        let device = {
+            let mut conn = state
                 .db
                 .lock()
                 .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
-            db::restore_device(
-                &conn,
-                &device.device_id,
+            let tx = conn
+                .transaction()
+                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            let _ = db::purge_device_offline_messages(&tx, &old_device_id);
+            tx.execute(
+                "DELETE FROM devices WHERE device_id = ?1",
+                rusqlite::params![old_device_id],
+            )
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            let new_device = db::bind_device(
+                &tx,
+                &user.user_id,
+                &device_name,
                 req.platform.trim().to_lowercase().as_str(),
                 req.public_key.trim(),
                 req.iroh_endpoint_id.as_deref(),
                 &db::hash_token(&device_token),
+                token,
             )
-            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        }
+            .map_err(|e| match e {
+                rusqlite::Error::SqliteFailure(err, _)
+                    if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    api_err(StatusCode::CONFLICT, "设备名与已有设备重复，请换一个名字")
+                }
+                other => api_err(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
+            })?;
+            tx.commit()
+                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            new_device
+        };
+        // 旧设备的 WS 连接若仍在，立即踢下线
+        state.presence.drop_connection(&old_device_id).await;
         tracing::info!(
-            "设备通过绑定 Token 恢复登录: user={} device={} ({})",
+            "设备通过绑定 Token 恢复登录（新 device_id，不继承旧消息）: user={} device={} old={}",
             user.username,
-            device.device_name,
-            device.device_id
+            device.device_id,
+            old_device_id
         );
         return Ok(Json(BindDeviceResponse {
             ntfy_topic: user.ntfy_topic.clone(),
@@ -722,8 +752,29 @@ async fn change_password(
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         db::admin_set_must_change_password(&conn, &user.user_id, false)
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        // A1：用户改密成功，清除管理员重置时暂存的临时明文，恢复只存哈希
+        db::set_temp_password(&conn, &user.user_id, None)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
-    Ok(Json(json!({ "ok": true })))
+    // 会话版本 +1：本用户所有旧网页会话立即失效；当前设备换发新会话
+    let pw_version = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::bump_pw_version(&conn, &user.user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
+    let cookie = issue_user_session(&state.config, &user.user_id, pw_version)?;
+    let mut resp = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+    if let Ok(v) = header::HeaderValue::from_str(&cookie_header(
+        USER_SESSION_COOKIE,
+        &cookie,
+        24 * 3600,
+    )) {
+        resp.headers_mut().append(header::SET_COOKIE, v);
+    }
+    Ok(resp)
 }
 
 fn owned_device(
@@ -808,5 +859,15 @@ async fn unbind_my_device(
             rusqlite::params![device_id],
         )
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    drop(conn);
+    // 解绑即下线：先发撤销事件（客户端清本地库回绑定页），再强制断开该设备的 WS
+    let _ = state
+        .presence
+        .send_json(
+            &device_id,
+            &serde_json::json!({ "event": "device_revoked", "reason": "unbound" }),
+        )
+        .await;
+    let _ = state.presence.drop_connection(&device_id).await;
     Ok(Json(json!({ "ok": true, "deleted": n, "purged_messages": purged })))
 }
