@@ -92,19 +92,21 @@ void main() {
       ),
     );
 
-    // 文本在前景里水平居中，直接断言前景容器（带平移 transform）的坐标：
-    // 收起时贴左 dx=0，整行不透明宽度盖住右侧按钮
+    // 注意：tester.getTopLeft 不计入元素自身的 transform，所以不能直接量前景
+    // AnimatedContainer（永远 0）；量前景内文本的位移差才反映前景平移量
     final foreground = find.byType(AnimatedContainer);
     expect(tester.getTopLeft(foreground).dx, closeTo(0, 0.5));
+    final label = find.text('Webhook 通知');
+    final before = tester.getTopLeft(label).dx;
 
-    await tester.drag(find.text('Webhook 通知'), const Offset(-120, 0));
+    await tester.drag(label, const Offset(-120, 0));
     await tester.pumpAndSettle();
 
     expect(opened, isTrue);
     // 前景左移一个按钮宽度，右侧留出按钮区域
     expect(
-      tester.getTopLeft(foreground).dx,
-      closeTo(-SwipeActionsRow.actionWidth, 0.5),
+      tester.getTopLeft(label).dx,
+      closeTo(before - SwipeActionsRow.actionWidth, 0.5),
     );
     expect(
       tester.getSize(find.byType(SwipeActionsRow).first).height,
