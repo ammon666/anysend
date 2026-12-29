@@ -450,10 +450,6 @@ async fn admin_update_device(
     Json(req): Json<UpdateDeviceDisabledRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_admin_session(&headers, &state.config)?;
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
     let updated = {
         let conn = state
             .db
