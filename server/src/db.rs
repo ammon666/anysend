@@ -297,7 +297,7 @@ const USER_COLS: &str =
 
 pub fn get_user_by_id(conn: &Connection, user_id: &str) -> SqlResult<Option<UserInfo>> {
     conn.query_row(
-        format!("SELECT {} FROM users WHERE user_id = ?1", USER_COLS),
+        &format!("SELECT {} FROM users WHERE user_id = ?1", USER_COLS),
         params![user_id],
         row_to_user,
     )
@@ -306,7 +306,7 @@ pub fn get_user_by_id(conn: &Connection, user_id: &str) -> SqlResult<Option<User
 
 pub fn get_user_by_username(conn: &Connection, username: &str) -> SqlResult<Option<UserInfo>> {
     conn.query_row(
-        format!("SELECT {} FROM users WHERE username = ?1", USER_COLS),
+        &format!("SELECT {} FROM users WHERE username = ?1", USER_COLS),
         params![username],
         row_to_user,
     )
@@ -342,7 +342,7 @@ pub fn get_user_with_password(
 
 pub fn list_users(conn: &Connection) -> SqlResult<Vec<UserInfo>> {
     let mut stmt = conn.prepare(
-        format!("SELECT {} FROM users ORDER BY created_at ASC", USER_COLS),
+        &format!("SELECT {} FROM users ORDER BY created_at ASC", USER_COLS),
     )?;
     let rows = stmt.query_map([], row_to_user)?;
     rows.collect()

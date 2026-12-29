@@ -1,7 +1,5 @@
 import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -42,8 +40,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool _avatarBusy = false;
 
-  /// 选图：Android/iOS 用 image_picker（相册 + 拍照），桌面用 file_picker
+  /// 选图：手机端相册 + 拍照，桌面端走系统文件对话框（都由 image_picker 提供）
   Future<Uint8List?> _pickAvatarBytes() async {
+    final picker = ImagePicker();
+    XFile? file;
     if (Platform.isAndroid || Platform.isIOS) {
       final source = await showModalBottomSheet<ImageSource>(
         context: context,
@@ -66,27 +66,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       );
       if (source == null || !mounted) return null;
-      final file = await ImagePicker().pickImage(
+      // 手机端先按原生缩到 1024，降低解码内存；最终仍由 AvatarImage 统一处理
+      file = await picker.pickImage(
         source: source,
         maxWidth: 1024,
         maxHeight: 1024,
         imageQuality: 92,
       );
-      if (file == null) return null;
-      return file.readAsBytes();
+    } else {
+      // 桌面端 image_picker 走系统文件对话框（不支持 maxWidth，交给 AvatarImage）
+      file = await picker.pickImage(source: ImageSource.gallery);
     }
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.image,
-      allowMultiple: false,
-      withData: true,
-    );
-    final files = result?.files;
-    if (files == null || files.isEmpty) return null;
-    final picked = files.first;
-    if (picked.bytes != null && picked.bytes!.isNotEmpty) return picked.bytes;
-    final path = picked.path;
-    if (path == null || path.isEmpty) return null;
-    return File(path).readAsBytes();
+    if (file == null) return null;
+    return file.readAsBytes();
   }
 
   Future<void> _uploadAvatar() async {
@@ -188,8 +180,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              '正方形居中裁剪 · 最长边 256px · 输出 PNG · 上限 2MB
-'
+              '正方形居中裁剪 · 最长边 256px · 输出 PNG · 上限 2MB\n'
               '一个账号一个头像，所有设备共享；对端只在版本变化时才重新下载。',
               style: TextStyle(
                   fontSize: 11.5, color: cs.onSurfaceVariant, height: 1.5),
