@@ -255,6 +255,13 @@ async fn web_register(
     State(state): State<AppState>,
     Json(req): Json<WebRegisterRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    // 注册限速：全局 60 分钟内最多 30 次（防刷库；个人规模完全够用）
+    if !state.limiter.check("register", 30, 3600) {
+        return Err(api_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "注册请求过于频繁，请稍后再试",
+        ));
+    }
     let username = validate_username(&req.username)?;
     validate_password(&req.password)?;
     let code = req.invite_code.trim().to_string();
@@ -312,6 +319,16 @@ async fn user_login(
     Json(req): Json<UserLoginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let username = req.username.trim().to_string();
+    // 登录限速：同一账号名 60s 内最多 8 次尝试，防在线爆破
+    if !state
+        .limiter
+        .check(&format!("login:{}", username.to_lowercase()), 8, 60)
+    {
+        return Err(api_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "尝试过于频繁，请一分钟后再试",
+        ));
+    }
     let pair = {
         let conn = state
             .db
@@ -607,7 +624,7 @@ async fn create_binding_token(
     let now = Utc::now().timestamp();
     let expire_at = now + 24 * 3600;
     // Token 采用 HS256 JWT，payload 内含服务地址，客户端粘贴后自行解析
-    let secret = jwt::derive_secret(&state.config.admin_token, "binding");
+    let secret = jwt::derive_secret(&state.config.session_secret, "binding");
     let token = jwt::sign_token(&secret, &json!({
         "server": state.config.public_url.trim_end_matches('/'),
         "user_id": user.user_id,

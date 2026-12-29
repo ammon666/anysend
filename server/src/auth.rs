@@ -88,7 +88,7 @@ pub fn require_admin_session(headers: &HeaderMap, cfg: &AppConfig) -> Result<(),
 /// /user 页面与用户 API 专用会话。`pw_version` 是用户的网页会话版本号：
 /// 改密/重置密码后服务端递增，旧会话里的 `pw` 声明对不上即视为失效。
 pub fn issue_user_session(cfg: &AppConfig, user_id: &str, pw_version: i64) -> Result<String, ApiError> {
-    let secret = jwt::derive_secret(&cfg.admin_token, "user-session");
+    let secret = jwt::derive_secret(&cfg.session_secret, "user-session");
     let now = chrono::Utc::now().timestamp();
     let payload = serde_json::json!({
         "v": 1,
@@ -106,7 +106,7 @@ pub fn issue_user_session(cfg: &AppConfig, user_id: &str, pw_version: i64) -> Re
 /// pw 声明缺失时按 0 处理（兼容旧会话），由 require_user_session 与库内版本比对。
 pub fn verify_user_session(headers: &HeaderMap, cfg: &AppConfig) -> Option<(String, i64)> {
     let token = extract_cookie(headers, USER_SESSION_COOKIE)?;
-    let secret = jwt::derive_secret(&cfg.admin_token, "user-session");
+    let secret = jwt::derive_secret(&cfg.session_secret, "user-session");
     let payload = jwt::verify_token(&secret, &token)?;
     if payload.get("purpose").and_then(|v| v.as_str()) != Some("user-session") {
         return None;

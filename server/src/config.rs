@@ -1,7 +1,7 @@
 use std::env;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AppConfig {
     pub bind_addr: String,
     pub data_dir: PathBuf,
@@ -18,6 +18,23 @@ pub struct AppConfig {
     pub max_blob_size_bytes: u64,
     pub max_total_blobs_bytes: u64,
     pub expire_secs: i64,
+    /// 网页会话 / 绑定 Token 签名密钥（首次启动随机生成并持久化在库内，
+    /// 与 ADMIN_TOKEN 无关：轮换 ADMIN_TOKEN 不影响用户会话与设备绑定）
+    pub session_secret: String,
+}
+
+impl std::fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppConfig")
+            .field("bind_addr", &self.bind_addr)
+            .field("data_dir", &self.data_dir)
+            .field("public_url", &self.public_url)
+            .field("relay_url", &self.relay_url)
+            .field("ntfy_public_url", &self.ntfy_public_url)
+            .field("admin_token", &"<redacted>")
+            .field("session_secret", &"<redacted>")
+            .finish()
+    }
 }
 
 impl AppConfig {
@@ -55,6 +72,7 @@ impl AppConfig {
             blob_dir,
             avatar_dir,
             admin_token: env::var("ADMIN_TOKEN").unwrap_or_else(|_| "change-me-admin-token".into()),
+            session_secret: String::new(),
             public_url: env::var("PUBLIC_URL")
                 .unwrap_or_else(|_| "https://anysend-hub.664577.xyz".into())
                 .trim_end_matches('/')

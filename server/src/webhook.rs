@@ -139,7 +139,7 @@ pub async fn receive_webhook(
 
     // 支持 Bearer Secret 或 HMAC-SHA256 签名校验（二选一满足即可）
     let bearer_ok = crate::auth::extract_bearer(&headers)
-        .map(|t| t == secret)
+        .map(|t| crate::jwt::constant_time_eq_digest(&t, &secret))
         .unwrap_or(false);
     let sig_ok = headers
         .get("X-Anysend-Signature")

@@ -1,5 +1,7 @@
 // 最小 HS256 JWT 实现（管理后台会话 / 用户会话 / 设备绑定 Token）。
-// 三种用途的密钥由 ADMIN_TOKEN 派生并彼此隔离，互相不能互换验证。
+// 密钥隔离：admin-session 由 ADMIN_TOKEN 派生（换 token 只影响管理会话）；
+// user-session 与 binding 使用库内持久化的独立 session_secret，
+// 与 ADMIN_TOKEN 完全解耦：轮换 ADMIN_TOKEN 不影响用户会话与设备绑定。
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use hmac::{Hmac, Mac};
@@ -33,6 +35,17 @@ pub fn sign_token(secret: &[u8], payload: &Value) -> String {
     mac.update(signing_input.as_bytes());
     let sig = b64_encode(&mac.finalize().into_bytes());
     format!("{}.{}", signing_input, sig)
+}
+
+/// 常量时间比较（两侧各做一次 SHA-256 定长摘要后按位异或，避免时序侧信道）
+pub fn constant_time_eq_digest(a: &str, b: &str) -> bool {
+    let da = Sha256::digest(a.as_bytes());
+    let db_ = Sha256::digest(b.as_bytes());
+    let mut diff = 0u8;
+    for (x, y) in da.iter().zip(db_.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// 校验签名与 exp；有效返回 payload

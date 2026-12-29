@@ -1,9 +1,16 @@
 use crate::config::AppConfig;
 use crate::models::{BindingTokenRow, DeviceInfo, EnvelopePayload, GroupInfo, InviteInfo, UserInfo};
+use argon2::password_hash::{
+    rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
+};
+use argon2::Argon2;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+/// 网页会话 / 绑定 Token 的签名密钥存放在 settings 表的键名
+pub const SETTING_SESSION_SECRET: &str = "session_secret";
 
 pub fn hash_token(token: &str) -> String {
     let mut hasher = Sha256::new();
@@ -11,8 +18,29 @@ pub fn hash_token(token: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// 密码哈希：`salt$hash`（随机 16 字节盐，SHA-256）
+/// 密码哈希：Argon2id（PHC 自描述格式，参数取库默认；GPU 暴力破解代价数量级提升）。
+/// 旧格式 `salt$hash`（单轮加盐 SHA-256）仅在 verify 时兼容识别。
 pub fn hash_password(password: &str) -> String {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .unwrap_or_else(|_| legacy_hash_password(password))
+}
+
+pub fn verify_password(password: &str, stored: &str) -> bool {
+    if stored.starts_with("$argon2") {
+        let Ok(ph) = PasswordHash::new(stored) else {
+            return false;
+        };
+        return Argon2::default()
+            .verify_password(password.as_bytes(), &ph)
+            .is_ok();
+    }
+    legacy_verify_password(password, stored)
+}
+
+fn legacy_hash_password(password: &str) -> String {
     let binding = Uuid::new_v4();
     let salt = binding.as_bytes();
     let mut hasher = Sha256::new();
@@ -22,7 +50,7 @@ pub fn hash_password(password: &str) -> String {
     format!("{}${}", hex::encode(salt), hex::encode(hasher.finalize()))
 }
 
-pub fn verify_password(password: &str, stored: &str) -> bool {
+fn legacy_verify_password(password: &str, stored: &str) -> bool {
     let Some((salt_hex, want)) = stored.split_once('$') else {
         return false;
     };
@@ -34,6 +62,43 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
     hasher.update(b"$");
     hasher.update(password.as_bytes());
     hex::encode(hasher.finalize()) == want
+}
+
+/// 取出（或首次生成并持久化）网页会话/绑定 Token 签名密钥。
+/// 存在 settings 表：重启与镜像更新不失效；与 ADMIN_TOKEN 完全独立。
+pub fn get_or_create_session_secret(conn: &Connection) -> SqlResult<String> {
+    if let Some(v) = get_setting(conn, SETTING_SESSION_SECRET)? {
+        if v.len() >= 32 {
+            return Ok(v);
+        }
+    }
+    let secret = format!(
+        "{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    );
+    set_setting(conn, SETTING_SESSION_SECRET, &secret)?;
+    Ok(secret)
+}
+
+/// 掩码展示：只保留前 4 后 4（长度不足一律 `****`）
+pub fn mask_secret(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() > 12 {
+        format!("{}\u{2026}{}", chars[..4].iter().collect::<String>(), chars[chars.len()-4..].iter().collect::<String>())
+    } else {
+        "****".to_string()
+    }
+}
+
+/// 设备归属（send_message 校验 to_device_id 属于 to_user_id 用）
+pub fn get_device_owner(conn: &Connection, device_id: &str) -> SqlResult<Option<String>> {
+    conn.query_row(
+        "SELECT user_id FROM devices WHERE device_id = ?1",
+        params![device_id],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 /// v2 账号体系全新 schema。
@@ -943,7 +1008,7 @@ pub fn list_webhooks(conn: &Connection, public_url: &str) -> SqlResult<Vec<crate
             invoke_url: format!("{}/api/v1/webhooks/{}", public_url, id),
             webhook_id: id,
             name: r.get(1)?,
-            secret: r.get(2)?,
+            secret: mask_secret(&r.get::<_, String>(2)?),
             target_type: r.get(3)?,
             target_id: r.get(4)?,
             enabled: enabled_int != 0,

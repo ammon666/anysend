@@ -7,6 +7,7 @@ mod config;
 mod db;
 mod models;
 mod ntfy;
+mod ratelimit;
 mod webhook;
 mod ws;
 
@@ -37,6 +38,8 @@ pub struct AppState {
     pub db: Arc<Mutex<Connection>>,
     pub presence: PresenceHub,
     pub http: reqwest::Client,
+    /// 登录/注册/管理登录防爆破限速器（内存态，重启清零）
+    pub limiter: Arc<ratelimit::RateLimiter>,
 }
 
 /// 日志时间戳固定为北京时间 UTC+8（不依赖容器 TZ/tzdata）
@@ -62,8 +65,16 @@ async fn main() {
         .with_timer(CnTimer)
         .init();
 
-    let cfg = AppConfig::from_env();
+    let mut cfg = AppConfig::from_env();
     let conn = db::init_db(&cfg).expect("初始化 SQLite 失败");
+
+    // 网页会话 / 绑定 Token 签名密钥：首次启动随机生成并持久化在库内。
+    // 与 ADMIN_TOKEN 完全解耦：轮换 ADMIN_TOKEN 只失效管理页会话，
+    // 不影响用户网页会话、设备绑定 Token 与任何客户端会话。
+    {
+        let secret = db::get_or_create_session_secret(&conn).expect("读取会话密钥失败");
+        cfg.session_secret = secret;
+    }
 
     let state = AppState {
         config: cfg.clone(),
@@ -73,6 +84,7 @@ async fn main() {
             .timeout(Duration::from_secs(10))
             .build()
             .expect("构建 HTTP 客户端失败"),
+        limiter: Arc::new(ratelimit::RateLimiter::new()),
     };
 
     // 后台定时清理过期离线消息与文件（每 10 分钟执行一次）
@@ -328,6 +340,29 @@ async fn send_message(
         ciphertext: req.ciphertext,
         created_at: now,
     };
+
+    // B1 加固：sender_pubkey 必须与发送设备注册公钥一致（防伪造发件人），
+    // 接收设备必须属于 to_user_id（防跨用户投递）。
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        if env.sender_pubkey.trim() != sender_device.public_key.trim() {
+            return Err(api_err(
+                StatusCode::FORBIDDEN,
+                "sender_pubkey 与发送设备注册公钥不一致",
+            ));
+        }
+        let owner = db::get_device_owner(&conn, &req.to_device_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        if owner.as_deref() != Some(req.to_user_id.trim()) {
+            return Err(api_err(
+                StatusCode::NOT_FOUND,
+                "接收设备不存在或不属于目标用户",
+            ));
+        }
+    }
 
     // 查找接收方所属用户的 ntfy_topic，用于离线唤醒
     let target_topic: Option<String> = {

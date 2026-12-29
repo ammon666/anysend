@@ -86,8 +86,18 @@ async fn admin_login(
     State(state): State<AppState>,
     Json(req): Json<AdminLoginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // 管理令牌只在这里比较；不记录到日志
-    if req.token.trim() != state.config.admin_token || state.config.admin_token.is_empty() {
+    // 管理令牌只在这里比较（常量时间）；不记录到日志
+    // 登录限速：15 分钟窗口内最多 10 次失败尝试之外的尝试直接拒绝
+    if !state.limiter.check("admin-login", 10, 15 * 60) {
+        tracing::warn!("管理后台登录被限速");
+        return Err(api_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "尝试过于频繁，请稍后再试",
+        ));
+    }
+    let token_ok = !state.config.admin_token.is_empty()
+        && jwt::constant_time_eq_digest(req.token.trim(), &state.config.admin_token);
+    if !token_ok {
         tracing::warn!("管理后台登录失败（令牌不匹配）");
         return Err(api_err(StatusCode::UNAUTHORIZED, "管理令牌错误"));
     }
