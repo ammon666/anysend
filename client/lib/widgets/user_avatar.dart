@@ -107,8 +107,8 @@ class AvatarCache {
     }
 
     listener = ImageStreamListener(
-      (_, __) => done(),
-      onError: (_, __) => done(),
+      (_, _) => done(),
+      onError: (_, _) => done(),
     );
     stream.addListener(listener);
     try {
