@@ -356,8 +356,8 @@ async fn send_message(
         }
         let owner = db::get_device_owner(&conn, &req.to_device_id)
             .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        let to_uid = req.to_user_id.as_deref().unwrap_or("").trim();
-        if owner.as_deref() != Some(to_uid) {
+        let to_uid = env.to_user_id.clone().unwrap_or_default();
+        if owner.as_deref() != Some(to_uid.trim()) {
             return Err(api_err(
                 StatusCode::NOT_FOUND,
                 "接收设备不存在或不属于目标用户",
