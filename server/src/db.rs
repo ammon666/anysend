@@ -156,7 +156,6 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
             )?;
             tracing::info!("users.avatar_version 列已补充（保留现有账号）");
         }
-    }
         // v4.2：网页会话版本号。改密/重置密码后 +1，旧网页会话（JWT 带 pw 声明）全部失效
         if users_exists && !has_col("pw_version") {
             conn.execute_batch(
