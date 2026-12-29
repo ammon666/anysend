@@ -419,16 +419,18 @@ async fn admin_delete_device(
     Path(device_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_admin_session(&headers, &state.config)?;
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
-    let purged = db::purge_device_offline_messages(&conn, &device_id)
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let deleted = conn
-        .execute("DELETE FROM devices WHERE device_id = ?1", [&device_id])
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    drop(conn);
+    let (purged, deleted) = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        let purged = db::purge_device_offline_messages(&conn, &device_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let deleted = conn
+            .execute("DELETE FROM devices WHERE device_id = ?1", [&device_id])
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        (purged, deleted)
+    };
     // 删除设备同样踢下线
     let _ = state
         .presence
@@ -452,14 +454,18 @@ async fn admin_update_device(
         .db
         .lock()
         .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
-    let updated = conn
-        .execute(
+    let updated = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        conn.execute(
             "UPDATE devices SET disabled = ?1 WHERE device_id = ?2",
             rusqlite::params![if req.disabled { 1 } else { 0 }, device_id],
         )
-        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
     if req.disabled {
-        drop(conn);
         let _ = state.presence.drop_connection(&device_id).await;
     }
     Ok(Json(json!({ "ok": true, "updated": updated })))
