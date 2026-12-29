@@ -76,6 +76,7 @@ nano .env
 - `ANYSEND_HUB_IMAGE`：改为 `ghcr.io/<你的用户名(全小写)>/anysend-hub:latest`
 - `ANYSEND_ADMIN_TOKEN`：改成 32 位以上随机字符串（可用 `openssl rand -hex 24` 生成）；这是**管理员登录 `/admin` 后台用的令牌**，v2 起不再用于注册（注册只认邀请码）
 - `ANYSEND_ADMIN_USERNAME`、`ANYSEND_ADMIN_DISPLAY_NAME`：已废弃，compose 不再引用（管理员身份只由 `ADMIN_TOKEN` 决定）
+- **轮换 `ANYSEND_ADMIN_TOKEN`**：改 `.env` 后 `docker compose up -d` 重启即可。旧管理会话全部失效（需重新登录 `/admin`）；用户网页会话、设备绑定 Token、已发消息与客户端登录**全部不受影响**（v1.1.8 起用户侧签名密钥与 `ADMIN_TOKEN` 完全解耦）
 - `NTFY_TOKEN`：验证阶段留空即可，跑通并开启 ntfy 鉴权后再填（见第五节）
 - `IROH_RELAY_TOKEN`、`HUB_PUBLIC_URL`、`RELAY_PUBLIC_URL`、`NTFY_PUBLIC_URL`：占位保留；验证版 compose 里 `PUBLIC_URL` / `RELAY_URL` / `NTFY_PUBLIC_URL` 直接写死为公网 IP，不读这几项
 
@@ -336,3 +337,16 @@ curl -s -b /tmp/anysend_admin.cookie -X POST -H "Content-Type: application/json"
 | 域名整链验证 | `/health`、`/api/v1/info`、`/admin`（未登录 303）、`/register`、`/user` 均正常；ntfy `/topic/ws` 经反代返回 101；邀请码→注册→登录→签发绑定 Token（Token 内 server 已是域名）→双设备绑定全部通过。 |
 | 客户端自动更新 | 新增 `client/lib/version.dart`、`services/update_service.dart`、`widgets/update_dialog.dart`、Android `MainActivity.kt` 更新通道与 FileProvider、`installer/windows/anysend.iss`；两条 workflow 增加 Inno Setup 构建、SHA-256 清单生成与 Release 上传；版本升至 1.1.0+11。 |
 | 用户侧待办 | 用 IP 旧 Token 绑定的设备需到 `https://anysend-hub.664577.xyz/user` 重新生成绑定 Token 再重绑；安卓 ntfy App 的服务器地址改为 `https://anysend-ntfy.664577.xyz`；老 zip 版需手动装一次 setup.exe 才有自更新。 |
+
+---
+
+## 十三、 更新记录（2026-12-30：v1.1.8+19 安全加固）
+
+| 变更 | 结果 |
+| :--- | :--- |
+| 会话密钥解耦 | `user-session` / 绑定 Token 的签名密钥改为库内持久化的独立 `session_secret`；轮换 `ADMIN_TOKEN` 只失效管理页会话，用户会话与设备绑定不受影响（部署后已实测：轮换前后 `/health` 正常、绑定与消息投递均可用）。 |
+| 登录/注册限速 | 内置内存令牌桶（登录 8 次/60s、注册 30 次/60min、管理登录 10 次/15min，超限 429），无新配置变量；`ADMIN_TOKEN` 与 Webhook secret 比较改常量时间。 |
+| 密码哈希 | 新密码全部 Argon2id（旧 `salt$sha256` 保留校验兼容）。 |
+| 投递校验 | `send_message` 校验发件人公钥与收件设备归属，伪造发件人/跨用户投递被拒。 |
+| Webhook secret | 列表只显示掩码（前 4 后 4），完整值仅创建响应一次性返回。 |
+| 客户端 | WS 断线指数退避重连；失败文本消息点按重发；Windows 托盘右键弹出菜单（打开主窗口 / 开机自启开关 / 退出）。 |

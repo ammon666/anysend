@@ -243,14 +243,14 @@ Content-Type: application/json
 - **v2 改造（已完成，2026-12-28）**：
   - **账号体系重做**：全新 schema（`users` / `devices` / `invite_codes` / `binding_tokens` 等，`user_version=2`，旧库整库重建）；注册只认数据库邀请码（`/register` 页 + `POST /api/v1/web/register`），默认关闭注册，`ADMIN_TOKEN` 注册后门彻底删除。
   - **绑定 Token**：HS256 JWT（payload 内嵌服务地址），24 小时有效、一次性；绑定成功后挂到设备名下，同 Token 重登恢复原 `device_id`；`/user` 设备列表支持「复制 Token」，解绑即失效。
-  - **会话认证**：管理页与用户页改为自签 JWT 会话（HttpOnly Cookie，24h），管理 API 不再接受 Bearer `ADMIN_TOKEN`。
+  - **会话认证**：管理页与用户页改为自签 JWT 会话（HttpOnly Cookie，24h），管理 API 不再接受 Bearer `ADMIN_TOKEN`。签名密钥隔离：管理会话由 `ADMIN_TOKEN` 派生（轮换即失效管理会话）；用户会话与设备绑定 Token 用库内持久化的独立 `session_secret`，与 `ADMIN_TOKEN` 完全解耦（v1.1.8 起）。
   - **Webhook 管理收归管理后台**：创建/列出/删除移到 `/api/v1/admin/webhooks`（会话鉴权），客户端删除 Webhook 注册入口，投递接口不变。
   - 详细逐条改动见文末「更新记录（v2 改造）」。
 ---
 
 ## 10. 管理后台（`/admin`）
 
-Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代后的 `https://hub.example.com/admin`）。v2 起使用**会话登录**：未登录访问 `/admin` 会重定向到 `/admin/login`，在那里输入 `ADMIN_TOKEN`（`POST /admin/login`，值只在这一次比对），服务端签发 HttpOnly 会话 Cookie（HS256 JWT，签名密钥由 `ADMIN_TOKEN` 派生，24 小时有效，不落库）；之后管理页与全部管理 API 只认会话 Cookie，**不再接受 Bearer ADMIN_TOKEN**。登出用 `POST /admin/logout` 清除 Cookie。
+Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代后的 `https://hub.example.com/admin`）。v2 起使用**会话登录**：未登录访问 `/admin` 会重定向到 `/admin/login`，在那里输入 `ADMIN_TOKEN`（`POST /admin/login`，值只在这一次比对），服务端签发 HttpOnly 会话 Cookie（HS256 JWT，签名密钥由 `ADMIN_TOKEN` 派生，轮换 `ADMIN_TOKEN` 即失效全部管理会话，24 小时有效，不落库）；之后管理页与全部管理 API 只认会话 Cookie，**不再接受 Bearer ADMIN_TOKEN**；登录比对为常量时间且带限速（15 分钟 10 次）。登出用 `POST /admin/logout` 清除 Cookie。**用户页会话与设备绑定 Token 的签名密钥是独立的 `session_secret`**（首次启动随机生成、持久化在库内 settings 表），轮换 `ADMIN_TOKEN` 不影响用户会话、设备绑定与消息投递。
 
 ### 10.1 管理 API 一览（全部需要管理员会话 Cookie）
 
@@ -408,3 +408,16 @@ Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代�
 **K1 收尾：恢复绑定不再复用旧 device_id**：`bind_device` 的「绑定 Token 恢复」分支此前调 `restore_device()` 原地复活旧 `device_id`，新绑定会继承旧设备的离线消息。现改为：同一 Token 恢复时，删除旧设备记录并清空其离线队列，按原设备名**创建全新 `device_id`**（事务内完成，保证同名唯一），旧设备 WS 若仍在立即踢下线。`db::restore_device()` 已无调用方，删除。另修复迁移顺序隐患：全新库（先 DROP 后建）时 v4 补列 `ALTER TABLE users` 会在 users 表不存在时崩溃，现对 v4/v4.2/v4.3 补列统一加 `users` 表存在性守卫，`pw_version`/`temp_password` 同时写入 CREATE TABLE。
 
 **K6 收尾：Windows Toast 点击路由**：`showIncomingNotification` 的 Windows 分支 `onClick` 此前仅移除通知自身；现闭包捕获 `conversationId`，点击后唤起主窗口（`showMainWindow()`）并经 `onNotificationTap` 路由到对应会话，与 Android payload 语义一致。
+
+### P1 安全加固与托盘/重连/重发修复（2026-12-30，v1.1.8+19）
+
+按《安全与体验审查报告》处理 6 项 P1 + Windows 托盘右键修复，直接结果如下：
+
+- **A3 会话密钥解耦（本轮核心约束）**：此前 `user-session` 与 `binding` JWT 的签名密钥也由 `ADMIN_TOKEN` 派生，轮换 `ADMIN_TOKEN` 会把用户网页会话与设备绑定全部打散。现在 `admin-session` 仍由 `ADMIN_TOKEN` 派生（轮换即失效管理会话，符合预期）；`user-session` 与 `binding` 改用首次启动随机生成、持久化在库内 settings 表的独立 `session_secret`。设备 API 鉴权本就走库内 `token_hash`，与 `ADMIN_TOKEN` 无关。`AppConfig` 手动实现 `Debug`，`admin_token` / `session_secret` 不进日志。
+- **A4 登录/注册限速 + 常量时间比较**：新增内存令牌桶 `server/src/ratelimit.rs`（无新配置变量，重启清零）：登录同账号 8 次/60s、注册全局 30 次/60min、管理登录 10 次/15min，超限 429；`ADMIN_TOKEN` 与 Webhook Bearer secret 的字符串比较改为常量时间（定长摘要异或）。
+- **A5 密码哈希升级 Argon2id**：`hash_password` 改 Argon2id（PHC 自描述格式）；旧 `salt$sha256` 格式仅保留校验兼容，新密码全部 Argon2id。
+- **B1 投递伪造防护**：`send_message` 校验 `sender_pubkey` 与发送设备注册公钥一致、`to_device_id` 必须归属 `to_user_id`，不一致分别 403 / 404。
+- **B4 Webhook secret 掩码**：webhook 列表不再返回完整 secret（只显示前 4 后 4），完整值仅在创建响应一次性返回。
+- **R1 重连退避**：WS 断线重连从固定 4s 改为指数退避 + ±20% 抖动（4s→8→16→…封顶 30s），收到服务端任何回包即重置计数。
+- **R2 失败文本重发**：自己发的文本消息失败后状态行变红显示「发送失败，点按重发」，点按复用原 msgId 重新加密投递（投递流程抽为 `_startTextDelivery`，新消息与重发共用）；文件消息重发待 R4 流式化改造。
+- **Windows 托盘右键菜单修复（本轮新增需求）**：tray_manager 0.8+ 只在 Linux 自动弹出右键菜单，Windows 必须显式 `popUpContextMenu()`——此前从未调用，右键永远没有菜单（「托盘找不到退出入口」的根因）。现右键弹出「打开主窗口 / 开机自启：已开启|已关闭 / 退出 Anysend」；自启项实时反映状态、点击即切换；「退出」走既有 `quitApp()`（停前台服务、断连、清托盘与通知后退出进程）。
