@@ -238,6 +238,7 @@ async fn get_directory(
                 display_name: u.display_name,
                 role: u.role,
                 online,
+                avatar_version: u.avatar_version,
                 devices: u_devs,
             }
         })

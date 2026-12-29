@@ -8,6 +8,9 @@ pub struct UserInfo {
     pub role: String,
     pub ntfy_topic: String,
     pub created_at: i64,
+    /// 自定义头像版本：0 = 未设置（客户端用用户名生成默认头像）；
+    /// >0 对应静态资源 /avatars/<user_id>.v<version>.png
+    pub avatar_version: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,6 +32,7 @@ pub struct DirectoryUser {
     pub display_name: String,
     pub role: String,
     pub online: bool,
+    pub avatar_version: i64,
     pub devices: Vec<DeviceInfo>,
 }
 
@@ -283,6 +287,7 @@ pub struct AdminUserRow {
     pub must_change_password: bool,
     pub device_count: i64,
     pub message_count: i64,
+    pub avatar_version: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -295,6 +300,7 @@ pub struct AdminDeviceRow {
     pub last_seen_at: i64,
     pub disabled: bool,
     pub pending_messages: i64,
+    pub avatar_version: i64,
 }
 
 #[derive(Debug, Deserialize, Default)]

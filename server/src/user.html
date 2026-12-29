@@ -44,6 +44,11 @@
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .row > input { flex: 1; min-width: 140px; }
   .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; font-size: 12.5px; color: #556; }
+  .me-row { display: flex; gap: 12px; align-items: center; min-width: 0; }
+  .avatar-btn { position: relative; width: 62px; height: 62px; border-radius: 50%; overflow: hidden; cursor: pointer; flex: none; background: #e8ebf3; border: 0; padding: 0; }
+  .avatar-btn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .avatar-btn .cam { position: absolute; left: 0; right: 0; bottom: 0; text-align: center; font-size: 10px; line-height: 16px; color: #fff; background: rgba(0,0,0,.45); }
+  .avatar-tip { font-size: 11.5px; color: #778; margin-top: 4px; }
   .chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .warnbox { border: 1px solid #e5a23d; background: rgba(229,162,61,.1); border-radius: 10px; padding: 11px 12px; font-size: 13px; margin-bottom: 12px; }
   .toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(20px); background: #1f232c; color: #fff; padding: 10px 18px; border-radius: 10px; font-size: 13.5px; opacity: 0; pointer-events: none; transition: .2s; max-width: 88vw; z-index: 50; }
@@ -88,12 +93,25 @@
   <div id="main" style="display:none">
     <div class="card">
       <div class="head-row">
-        <div>
-          <h1 id="hello">你好</h1>
-          <p class="sub" id="user-meta"></p>
+        <div class="me-row">
+          <button type="button" class="avatar-btn" id="avatar-btn" title="点击更换头像">
+            <img id="avatar-img" alt="头像">
+            <span class="cam">更换</span>
+          </button>
+          <div style="min-width:0">
+            <h1 id="hello">你好</h1>
+            <p class="sub" id="user-meta"></p>
+            <div class="row" style="margin-top:2px">
+              <button class="ghost small" id="avatar-pick-btn">上传头像</button>
+              <button class="ghost small" id="avatar-reset-btn">移除头像</button>
+            </div>
+            <div class="avatar-tip">正方形裁剪 · ≤256px · ≤2MB；一个账号一个头像，所有设备共享</div>
+            <div class="err" id="avatar-msg"></div>
+          </div>
         </div>
         <button class="ghost small" id="logout-btn">退出登录</button>
       </div>
+      <input type="file" id="avatar-file" accept="image/*" style="display:none">
     </div>
 
     <div class="card">
@@ -191,6 +209,7 @@ async function refresh() {
   $('hello').textContent = u.username;
   $('user-meta').textContent = '账号 ' + u.user_id + ' · 注册于 ' + fmtTs(u.created_at);
   $('new-username').value = u.username;
+  renderAvatar(u);
   renderDevices(data.devices || []);
   loadTokens();
 }
@@ -359,6 +378,97 @@ async function logout() {
 }
 window.logout = logout;
 $('logout-btn').addEventListener('click', logout);
+
+// ---------------- 头像（与 Flutter 客户端同一套默认生成算法） ----------------
+const AVATAR_PAL = ['#4f7cff','#12a394','#7a5af8','#e8703a','#2e9e5b','#d6455d','#0091ea','#b87333','#5c6bc0','#00acc1','#e0a500','#e0508f'];
+function fnv3a(s) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
+  return h >>> 0;
+}
+function avatarColor(name) { return AVATAR_PAL[fnv3a(name || '') % AVATAR_PAL.length]; }
+function avatarFirstChar(name) {
+  const s = (name || '').trim();
+  return s ? s.charAt(0).toUpperCase() : '?';
+}
+function defaultAvatarUrl(name, size) {
+  size = size || 128;
+  const c = document.createElement('canvas'); c.width = size; c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = avatarColor(name);
+  ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = '#fff';
+  ctx.font = '600 ' + Math.round(size * 0.52) + 'px system-ui, -apple-system, "Segoe UI", sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(avatarFirstChar(name), size / 2, Math.round(size * 0.54));
+  return c.toDataURL('image/png');
+}
+function avatarSrc(u) {
+  if (!u) return '';
+  const v = u.avatar_version || 0;
+  // 版本号写进文件名：内容不变 URL 不变，浏览器可 immutable 长缓存（不改就不拉）
+  return v > 0 ? ('/avatars/' + u.user_id + '.v' + v + '.png') : defaultAvatarUrl(u.username);
+}
+function setAvatarMsg(t) { const el = $('avatar-msg'); if (el) el.textContent = t || ''; }
+function renderAvatar(u) {
+  const img = $('avatar-img');
+  if (!img || !u) return;
+  img.src = avatarSrc(u);
+  img.onerror = () => { img.onerror = null; img.src = defaultAvatarUrl(u.username); };
+  const has = (u.avatar_version || 0) > 0;
+  const rb = $('avatar-reset-btn');
+  if (rb) rb.style.display = has ? '' : 'none';
+  setAvatarMsg('');
+}
+async function fileToAvatarBlob(file) {
+  if (!file) throw new Error('请选择图片');
+  if (file.size > 16 * 1024 * 1024) throw new Error('图片超过 16MB，请先裁剪或换一张');
+  const bmp = await createImageBitmap(file);
+  const side = Math.min(bmp.width, bmp.height);
+  const sx = Math.floor((bmp.width - side) / 2), sy = Math.floor((bmp.height - side) / 2);
+  const out = 256;
+  const c = document.createElement('canvas'); c.width = out; c.height = out;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bmp, sx, sy, side, side, 0, 0, out, out);
+  if (bmp.close) bmp.close();
+  const blob = await new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('图片处理失败')), 'image/png'));
+  if (blob.size > 2 * 1024 * 1024) throw new Error('头像过大（超过 2MB），请换一张简单一点的图');
+  return blob;
+}
+async function uploadAvatar(file) {
+  setAvatarMsg('正在处理并上传…');
+  try {
+    const blob = await fileToAvatarBlob(file);
+    const r = await fetch('/api/v1/avatar', { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: blob });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+    if (meCache && meCache.user) meCache.user.avatar_version = data.avatar_version;
+    renderAvatar(meCache && meCache.user);
+    setAvatarMsg('');
+    toast('头像已更新，其他设备会自动同步');
+  } catch (e) { setAvatarMsg('上传失败：' + (e && e.message ? e.message : e)); }
+}
+async function removeAvatar() {
+  setAvatarMsg('正在移除…');
+  try {
+    const r = await fetch('/api/v1/avatar', { method: 'DELETE' });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+    if (meCache && meCache.user) meCache.user.avatar_version = 0;
+    renderAvatar(meCache && meCache.user);
+    setAvatarMsg('');
+    toast('已恢复默认生成头像');
+  } catch (e) { setAvatarMsg('移除失败：' + (e && e.message ? e.message : e)); }
+}
+$('avatar-btn').addEventListener('click', () => $('avatar-file').click());
+$('avatar-pick-btn').addEventListener('click', () => $('avatar-file').click());
+$('avatar-reset-btn').addEventListener('click', removeAvatar);
+$('avatar-file').addEventListener('change', (ev) => {
+  const f = ev.target.files && ev.target.files[0];
+  if (f) uploadAvatar(f);
+  ev.target.value = '';
+});
 
 (async () => {
   try { await refresh(); } catch (e) { showPanel('login'); }

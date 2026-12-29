@@ -94,6 +94,20 @@ impl PresenceHub {
         self.send_json(device_id, &event).await
     }
 
+    /// 用户资料（头像版本）变化：通知所有在线设备刷新通讯录并按需重拉头像
+    pub async fn broadcast_profile(&self, user_id: &str, avatar_version: i64) {
+        let event = serde_json::json!({
+            "event": "profile",
+            "user_id": user_id,
+            "avatar_version": avatar_version,
+        });
+        let raw = event.to_string();
+        let senders: Vec<WsSender> = self.connections.read().await.values().cloned().collect();
+        for tx in senders {
+            let _ = tx.send(Message::Text(raw.clone().into()));
+        }
+    }
+
     pub async fn broadcast_presence(&self, device_id: &str, user_id: &str, online: bool) {
         let event = serde_json::json!({
             "event": "presence",

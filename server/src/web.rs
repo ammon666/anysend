@@ -3,7 +3,7 @@
 // ADMIN_TOKEN 不参与注册/绑定：注册只认数据库邀请码，绑定只认 binding_tokens。
 use crate::auth::{
     api_err, clear_cookie_header, cookie_header, issue_user_session, require_device,
-    require_user_session, USER_SESSION_COOKIE, ApiError,
+    require_user_identity, require_user_session, USER_SESSION_COOKIE, ApiError,
 };
 use crate::db;
 use crate::jwt;
@@ -13,9 +13,10 @@ use crate::models::{
     UserLoginRequest, UserInfo, WebRegisterRequest,
 };
 use crate::AppState;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{Html, IntoResponse, Redirect};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
@@ -53,6 +54,133 @@ pub fn router() -> Router<AppState> {
             "/api/v1/user/binding-tokens/{token_id}",
             delete(revoke_binding_token),
         )
+        // 头像：上传/移除需要本人身份（设备 Token 或网页会话），读取路径公开
+        .route("/api/v1/avatar", put(put_avatar).delete(delete_avatar))
+        .route("/avatars/{name}", get(get_avatar))
+}
+
+// ------------------------------ 头像（用户级，全设备共享） ------------------------------
+// 客户端上传前负责裁成正方形并压缩到 ≤256px 的 PNG；服务端只做校验与存储。
+// 文件名形如 <user_id>.v<n>.png：版本号进文件名，因此可给 immutable 长缓存，
+// 版本没变客户端就不会再拉一次（阿蒙强调的「不改就不拉」）。
+const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
+const PNG_MAGIC: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+fn avatar_object_name(user_id: &str, version: i64) -> String {
+    format!("{}.v{}.png", user_id, version)
+}
+
+fn valid_user_id(user_id: &str) -> bool {
+    user_id.starts_with("u_")
+        && user_id.len() <= 40
+        && user_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// 清掉某用户的全部头像文件（换头像 / 移除头像 / 删号）
+pub(crate) fn purge_avatars(state: &AppState, user_id: &str) {
+    let Ok(entries) = std::fs::read_dir(&state.config.avatar_dir) else {
+        return;
+    };
+    let prefix = format!("{}.", user_id);
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn avatar_404() -> Response {
+    (StatusCode::NOT_FOUND, "avatar not found").into_response()
+}
+
+/// PUT /api/v1/avatar：body = PNG 原始字节（≤2MB）
+async fn put_avatar(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let user = require_user_identity(&headers, &state)?;
+    if body.is_empty() {
+        return Err(api_err(StatusCode::BAD_REQUEST, "头像内容为空"));
+    }
+    if body.len() > MAX_AVATAR_BYTES {
+        return Err(api_err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "头像图片不能超过 2MB，请先裁剪压缩",
+        ));
+    }
+    if !body.starts_with(PNG_MAGIC) {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "头像需为 PNG 图片（客户端会自动裁剪为 256px 方形 PNG）",
+        ));
+    }
+    let version = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::bump_avatar_version(&conn, &user.user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    };
+    std::fs::create_dir_all(&state.config.avatar_dir)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    purge_avatars(&state, &user.user_id);
+    let name = avatar_object_name(&user.user_id, version);
+    std::fs::write(state.config.avatar_dir.join(&name), &body)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state
+        .presence
+        .broadcast_profile(&user.user_id, version)
+        .await;
+    Ok(Json(json!({
+        "ok": true,
+        "avatar_version": version,
+        "avatar_url": format!("/avatars/{}", name),
+    })))
+}
+
+/// DELETE /api/v1/avatar：回到按用户名生成的默认头像
+async fn delete_avatar(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let user = require_user_identity(&headers, &state)?;
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_err(StatusCode::INTERNAL_SERVER_ERROR, "数据库锁异常"))?;
+        db::reset_avatar_version(&conn, &user.user_id)
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    purge_avatars(&state, &user.user_id);
+    state.presence.broadcast_profile(&user.user_id, 0).await;
+    Ok(Json(json!({ "ok": true, "avatar_version": 0 })))
+}
+
+/// GET /avatars/<user_id>.v<n>.png：公开读取，immutable 一年缓存
+async fn get_avatar(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    let Some(stem) = name.strip_suffix(".png") else {
+        return avatar_404();
+    };
+    let Some((user_id, ver)) = stem.rsplit_once(".v") else {
+        return avatar_404();
+    };
+    if ver.is_empty() || !ver.chars().all(|c| c.is_ascii_digit()) || !valid_user_id(user_id) {
+        return avatar_404();
+    }
+    match std::fs::read(state.config.avatar_dir.join(&name)) {
+        Ok(data) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "image/png")
+            .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+            .body(Body::from(data))
+            .unwrap_or_else(|_| avatar_404()),
+        Err(_) => avatar_404(),
+    }
 }
 
 // ------------------------------ 页面 ------------------------------

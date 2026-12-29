@@ -126,6 +126,18 @@ pub fn require_user_session(
         .ok_or_else(|| api_err(StatusCode::UNAUTHORIZED, "用户不存在"))
 }
 
+/// 用户级接口（头像等）：客户端 Bearer 设备 Token 或网页用户会话 Cookie 都接受
+pub fn require_user_identity(
+    headers: &HeaderMap,
+    state: &AppState,
+) -> Result<UserInfo, ApiError> {
+    if let Some(token) = extract_bearer(headers) {
+        let (_device, user) = authenticate_device_token(&token, state)?;
+        return Ok(user);
+    }
+    require_user_session(headers, state)
+}
+
 pub fn require_device(
     headers: &HeaderMap,
     state: &AppState,

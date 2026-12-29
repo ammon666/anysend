@@ -41,6 +41,7 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
 pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
     std::fs::create_dir_all(&cfg.data_dir).ok();
     std::fs::create_dir_all(&cfg.blob_dir).ok();
+    std::fs::create_dir_all(&cfg.avatar_dir).ok();
 
     let conn = Connection::open(&cfg.db_path)?;
     conn.execute_batch(
@@ -126,6 +127,13 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
             )?;
             tracing::info!("users.must_change_password 列已补充");
         }
+        // v4.1：用户头像版本号（非破坏性迁移，现有账号数据全部保留）
+        if !has_col("avatar_version") {
+            conn.execute_batch(
+                "ALTER TABLE users ADD COLUMN avatar_version INTEGER NOT NULL DEFAULT 0;",
+            )?;
+            tracing::info!("users.avatar_version 列已补充（保留现有账号）");
+        }
     }
 
     conn.execute_batch(
@@ -138,7 +146,8 @@ pub fn init_db(cfg: &AppConfig) -> SqlResult<Connection> {
             ntfy_topic TEXT NOT NULL,
             created_at INTEGER NOT NULL,
             disabled INTEGER NOT NULL DEFAULT 0,
-            must_change_password INTEGER NOT NULL DEFAULT 0
+            must_change_password INTEGER NOT NULL DEFAULT 0,
+            avatar_version INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS devices (
@@ -278,12 +287,17 @@ fn row_to_user(r: &rusqlite::Row<'_>) -> SqlResult<UserInfo> {
         role: "member".to_string(),
         ntfy_topic: r.get(2)?,
         created_at: r.get(3)?,
+        avatar_version: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
     })
 }
 
+/// 所有走 row_to_user 的查询统一的列清单（第 5 列必须是 avatar_version）
+const USER_COLS: &str =
+    "user_id, username, ntfy_topic, created_at, COALESCE(avatar_version, 0) AS avatar_version";
+
 pub fn get_user_by_id(conn: &Connection, user_id: &str) -> SqlResult<Option<UserInfo>> {
     conn.query_row(
-        "SELECT user_id, username, ntfy_topic, created_at FROM users WHERE user_id = ?1",
+        format!("SELECT {} FROM users WHERE user_id = ?1", USER_COLS),
         params![user_id],
         row_to_user,
     )
@@ -292,7 +306,7 @@ pub fn get_user_by_id(conn: &Connection, user_id: &str) -> SqlResult<Option<User
 
 pub fn get_user_by_username(conn: &Connection, username: &str) -> SqlResult<Option<UserInfo>> {
     conn.query_row(
-        "SELECT user_id, username, ntfy_topic, created_at FROM users WHERE username = ?1",
+        format!("SELECT {} FROM users WHERE username = ?1", USER_COLS),
         params![username],
         row_to_user,
     )
@@ -304,7 +318,8 @@ pub fn get_user_with_password(
     username: &str,
 ) -> SqlResult<Option<(UserInfo, String)>> {
     conn.query_row(
-        "SELECT user_id, username, ntfy_topic, created_at, password_hash
+        "SELECT user_id, username, ntfy_topic, created_at, password_hash,
+                COALESCE(avatar_version, 0)
          FROM users WHERE username = ?1",
         params![username],
         |r| {
@@ -316,6 +331,7 @@ pub fn get_user_with_password(
                     role: "member".to_string(),
                     ntfy_topic: r.get(2)?,
                     created_at: r.get(3)?,
+                    avatar_version: r.get::<_, Option<i64>>(5)?.unwrap_or(0),
                 },
                 r.get(4)?,
             ))
@@ -326,7 +342,7 @@ pub fn get_user_with_password(
 
 pub fn list_users(conn: &Connection) -> SqlResult<Vec<UserInfo>> {
     let mut stmt = conn.prepare(
-        "SELECT user_id, username, ntfy_topic, created_at FROM users ORDER BY created_at ASC",
+        format!("SELECT {} FROM users ORDER BY created_at ASC", USER_COLS),
     )?;
     let rows = stmt.query_map([], row_to_user)?;
     rows.collect()
@@ -348,10 +364,41 @@ pub fn create_user(conn: &Connection, username: &str, password_hash: &str) -> Sq
         role: "member".to_string(),
         ntfy_topic: topic,
         created_at: now,
+        avatar_version: 0,
     })
 }
 
+/// 头像版本 +1（新自定义头像）
+pub fn bump_avatar_version(conn: &Connection, user_id: &str) -> SqlResult<i64> {
+    conn.query_row(
+        "UPDATE users
+         SET avatar_version = COALESCE(avatar_version, 0) + 1
+         WHERE user_id = ?1
+         RETURNING avatar_version",
+        params![user_id],
+        |r| r.get::<_, i64>(0),
+    )
+}
+
+/// 清空自定义头像：版本归零（客户端回落到用户名生成的默认头像），返回清理前的版本号
+pub fn reset_avatar_version(conn: &Connection, user_id: &str) -> SqlResult<i64> {
+    let prev = conn
+        .query_row(
+            "SELECT COALESCE(avatar_version, 0) FROM users WHERE user_id = ?1",
+            params![user_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    conn.execute(
+        "UPDATE users SET avatar_version = 0 WHERE user_id = ?1",
+        params![user_id],
+    )?;
+    Ok(prev)
+}
+
 pub fn update_username(conn: &Connection, user_id: &str, username: &str) -> SqlResult<usize> {
+
     conn.execute(
         "UPDATE users SET username = ?1 WHERE user_id = ?2",
         params![username, user_id],
@@ -490,7 +537,7 @@ pub fn get_device_user_by_token(
     let hash = hash_token(token);
     conn.query_row(
         "SELECT d.device_id, d.user_id, d.device_name, d.platform, d.public_key, d.iroh_endpoint_id, d.last_seen_at,
-                u.user_id, u.username, u.ntfy_topic, u.created_at
+                u.user_id, u.username, u.ntfy_topic, u.created_at, COALESCE(u.avatar_version, 0)
          FROM devices d
          JOIN users u ON d.user_id = u.user_id
          WHERE d.token_hash = ?1 AND d.disabled = 0",
@@ -514,6 +561,7 @@ pub fn get_device_user_by_token(
                     role: "member".to_string(),
                     ntfy_topic: r.get(9)?,
                     created_at: r.get(10)?,
+                    avatar_version: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
                 },
             ))
         },

@@ -157,7 +157,8 @@ async fn admin_list_users(
             "SELECT u.user_id, u.username, u.created_at, u.disabled, u.must_change_password,
                     (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.user_id) AS device_count,
                     (SELECT COUNT(*) FROM offline_messages m WHERE m.to_device_id IN
-                        (SELECT device_id FROM devices WHERE user_id = u.user_id)) AS message_count
+                        (SELECT device_id FROM devices WHERE user_id = u.user_id)) AS message_count,
+                    COALESCE(u.avatar_version, 0)
              FROM users u
              ORDER BY u.created_at ASC",
         )
@@ -172,6 +173,7 @@ async fn admin_list_users(
                 must_change_password: r.get(4)?,
                 device_count: r.get(5)?,
                 message_count: r.get(6)?,
+                avatar_version: r.get(7)?,
             })
         })
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -211,6 +213,7 @@ async fn admin_delete_user(
     let deleted_users = conn
         .execute("DELETE FROM users WHERE user_id = ?1", [&user_id])
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    crate::web::purge_avatars(&state, &user_id);
     Ok(Json(json!({
         "ok": true,
         "deleted_users": deleted_users,
@@ -301,7 +304,8 @@ async fn admin_list_devices(
             "SELECT d.device_id, d.user_id, u.username, d.device_name, d.platform,
                     d.last_seen_at, d.disabled,
                     (SELECT COUNT(*) FROM offline_messages m WHERE m.to_device_id = d.device_id)
-                        AS pending_messages
+                        AS pending_messages,
+                    COALESCE(u.avatar_version, 0)
              FROM devices d
              LEFT JOIN users u ON u.user_id = d.user_id
              ORDER BY d.last_seen_at DESC",
@@ -318,6 +322,7 @@ async fn admin_list_devices(
                 last_seen_at: r.get(5)?,
                 disabled: r.get::<_, i64>(6)? != 0,
                 pending_messages: r.get(7)?,
+                avatar_version: r.get(8)?,
             })
         })
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?

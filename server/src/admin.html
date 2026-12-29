@@ -226,6 +226,7 @@ async function loadUsers() {
     const badges = (u.disabled ? '<span class="badge warn">已停用</span>' : '') + (u.must_change_password ? '<span class="badge info">待改密</span>' : '');
     return `<div class="urow">
       <input type="checkbox" class="uchk" value="${esc(u.user_id)}" data-name="${esc(u.username)}" onchange="updateCount()">
+      <img class="uav" style="width:26px;height:26px;border-radius:50%;object-fit:cover;background:#e8ebf3;flex:none" src="${u.avatar_version > 0 ? '/avatars/' + esc(u.user_id) + '.v' + u.avatar_version + '.png' : 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw='}" alt="">
       <div class="main">
         <strong>${esc(u.username)}</strong>${badges} <code>${esc(u.user_id)}</code>
         <div class="meta">注册于 ${fmt(u.created_at)} · ${n} 台设备 · ${u.message_count} 条离线消息</div>

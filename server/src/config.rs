@@ -7,6 +7,7 @@ pub struct AppConfig {
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
     pub blob_dir: PathBuf,
+    pub avatar_dir: PathBuf,
     pub admin_token: String,
     pub public_url: String,
     pub relay_url: String,
@@ -24,6 +25,7 @@ impl AppConfig {
         let data_dir = PathBuf::from(env::var("DATA_DIR").unwrap_or_else(|_| "/data".into()));
         let db_path = data_dir.join("anysend.db");
         let blob_dir = data_dir.join("blobs");
+        let avatar_dir = data_dir.join("avatars");
 
         let max_blob_mb: u64 = env::var("MAX_BLOB_SIZE_MB")
             .ok()
@@ -51,6 +53,7 @@ impl AppConfig {
             data_dir,
             db_path,
             blob_dir,
+            avatar_dir,
             admin_token: env::var("ADMIN_TOKEN").unwrap_or_else(|_| "change-me-admin-token".into()),
             public_url: env::var("PUBLIC_URL")
                 .unwrap_or_else(|_| "https://anysend-hub.664577.xyz".into())
