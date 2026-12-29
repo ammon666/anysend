@@ -257,8 +257,7 @@ class _ChatScreenState extends State<ChatScreen> {
     FileOffer offer,
     String path,
   ) async {
-    final saveLabel =
-        Platform.isWindows ? '保存到「下载 \\ Anysend」' : '保存到相册';
+    final saveLabel = Platform.isWindows ? '保存到「下载 \\ Anysend」' : '保存到相册';
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -660,7 +659,6 @@ class _ChatScreenState extends State<ChatScreen> {
           if (_autoFollow) _scrollToBottom();
         }
 
-
         return Scaffold(
           appBar: AppBar(
             title: Column(
@@ -730,14 +728,14 @@ class _ChatScreenState extends State<ChatScreen> {
                         itemBuilder: (ctx, i) {
                           final m = list[i];
                           // 方案 A（微信式）：间隔超过 5 分钟才插入时间条
-                          final showTime = i == 0 ||
+                          final showTime =
+                              i == 0 ||
                               m.createdAt - list[i - 1].createdAt > 300;
                           return Column(
                             // 铺满整行宽度，气泡才能按 isMine 真正贴左右两侧
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              if (showTime)
-                                _buildTimeBar(context, m.createdAt),
+                              if (showTime) _buildTimeBar(context, m.createdAt),
                               _buildBubble(context, m),
                             ],
                           );
@@ -805,10 +803,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   /// epoch 秒 → 北京时间（固定 UTC+8，不依赖设备时区）
   DateTime _beijing(int epochSec) {
-    final t = DateTime.fromMillisecondsSinceEpoch(
-      epochSec * 1000,
-      isUtc: true,
-    );
+    final t = DateTime.fromMillisecondsSinceEpoch(epochSec * 1000, isUtc: true);
     return t.add(const Duration(hours: 8));
   }
 
@@ -817,9 +812,11 @@ class _ChatScreenState extends State<ChatScreen> {
     final nowBj = _beijing(
       DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000,
     );
-    final dayDiff = DateTime(nowBj.year, nowBj.month, nowBj.day)
-        .difference(DateTime(bj.year, bj.month, bj.day))
-        .inDays;
+    final dayDiff = DateTime(
+      nowBj.year,
+      nowBj.month,
+      nowBj.day,
+    ).difference(DateTime(bj.year, bj.month, bj.day)).inDays;
     const week = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
     final hm =
         '${bj.hour.toString().padLeft(2, '0')}:${bj.minute.toString().padLeft(2, '0')}';
@@ -881,16 +878,28 @@ class _ChatScreenState extends State<ChatScreen> {
     final cs = Theme.of(context).colorScheme;
     final mine = m.isMine;
     final align = mine ? CrossAxisAlignment.end : CrossAxisAlignment.start;
-    // 微信式配色：自己=主色，对方=浅灰（双端同一套取值，暗色模式自适应）
-    final bubbleColor = mine ? cs.primary : cs.surfaceContainerHighest;
+    // 微信式配色（双端同一套取值）：自己=主色深底，对方=白底细描边，
+    // 与页面浅灰底明显拉开；暗色模式走主题容器色 + 描边。
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bubbleColor = mine
+        ? cs.primary
+        : (isDark ? cs.surfaceContainerHighest : Colors.white);
     final textColor = mine ? cs.onPrimary : cs.onSurface;
+    // 链接取色跟着气泡底色亮度走：深底用浅青，浅底用深蓝，避免「链接糊在底色里」
+    final linkColor = bubbleColor.computeLuminance() < 0.5
+        ? const Color(0xFFAEE1FF)
+        : const Color(0xFF1D5BD0);
 
     final ctl = widget.controller;
     final baseUrl = ctl.session?.serverUrl;
     final senderName = ctl.displayNameFor(m.fromUserId, m.fromDisplayName);
     // 头像镜像：对方在左、自己在右，双方都显示
-    final avatarUserId = mine ? (ctl.session?.userId ?? m.fromUserId) : m.fromUserId;
-    final avatarName = mine ? (ctl.session?.displayName ?? senderName) : senderName;
+    final avatarUserId = mine
+        ? (ctl.session?.userId ?? m.fromUserId)
+        : m.fromUserId;
+    final avatarName = mine
+        ? (ctl.session?.displayName ?? senderName)
+        : senderName;
     final avatarVersion = mine
         ? ctl.myAvatarVersion
         : ctl.avatarVersionFor(m.fromUserId);
@@ -899,12 +908,13 @@ class _ChatScreenState extends State<ChatScreen> {
       MediaQuery.sizeOf(context).width * 0.70,
     );
 
-    final badgeColor = switch (m.mode) {
-      TransportMode.p2p => Colors.indigo,
-      TransportMode.lan => Colors.teal,
-      TransportMode.onlineHub => Colors.green,
-      TransportMode.offlineQueued => Colors.orange,
-      TransportMode.webhook => Colors.deepPurple,
+    // 只显示送达状态，不再显示「在线直转 / 局域网」等传输路径提示
+    final statusLabel = switch (m.status) {
+      'sending' => '发送中…',
+      'queued_offline' => '已暂存离线',
+      'failed' => '发送失败',
+      'sent' => '已送达',
+      _ => null,
     };
 
     return GestureDetector(
@@ -913,6 +923,10 @@ class _ChatScreenState extends State<ChatScreen> {
         padding: const EdgeInsets.only(bottom: 12),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
+          // 自己发的整行贴右，对方贴左（微信式）
+          mainAxisAlignment: mine
+              ? MainAxisAlignment.end
+              : MainAxisAlignment.start,
           children: [
             if (!mine) ...[
               UserAvatar(
@@ -931,9 +945,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   if (!mine) ...[
                     Text(
                       senderName,
-                      style: Theme.of(context)
-                          .textTheme
-                          .labelSmall
+                      style: Theme.of(context).textTheme.labelSmall
                           ?.copyWith(color: cs.onSurfaceVariant),
                     ),
                     const SizedBox(height: 3),
@@ -947,6 +959,14 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                       decoration: BoxDecoration(
                         color: bubbleColor,
+                        border: mine
+                            ? null
+                            : Border.all(
+                                color: cs.outlineVariant.withValues(
+                                  alpha: 0.75,
+                                ),
+                                width: 0.6,
+                              ),
                         borderRadius: mine
                             ? const BorderRadius.only(
                                 topLeft: Radius.circular(12),
@@ -963,27 +983,23 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                       child: m.msgType == 'file_offer' && m.fileOffer != null
                           ? _buildFileCard(context, m, textColor)
-                          : _LinkifiedText(m.text, color: textColor),
+                          : _LinkifiedText(
+                              m.text,
+                              color: textColor,
+                              linkColor: linkColor,
+                            ),
                     ),
                   ),
-                  const SizedBox(height: 2),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        m.mode.label,
-                        style: TextStyle(fontSize: 10, color: badgeColor),
+                  if (statusLabel != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      statusLabel,
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: cs.onSurfaceVariant,
                       ),
-                      const SizedBox(width: 6),
-                      Text(switch (m.status) {
-                        'sending' => '发送中…',
-                        'queued_offline' => '已暂存离线',
-                        'failed' => '发送失败',
-                        'sent' => '已送达',
-                        _ => '',
-                      }, style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant)),
-                    ],
-                  ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1020,7 +1036,8 @@ class _ChatScreenState extends State<ChatScreen> {
         path = await widget.controller.downloadAndDecryptOfflineFile(m);
       }
       if (Platform.isWindows) {
-        final base = (await getDownloadsDirectory())?.path ??
+        final base =
+            (await getDownloadsDirectory())?.path ??
             Platform.environment['USERPROFILE'] ??
             '.';
         final dir = Directory(p.join(base, 'Anysend'));
@@ -1045,7 +1062,8 @@ class _ChatScreenState extends State<ChatScreen> {
     final offer = m.fileOffer!;
     final downloaded = offer.localPath != null && offer.localPath!.isNotEmpty;
     final isImage = _isImageName(offer.fileName);
-    final hasPreview = (isImage && (downloaded || offer.blobId != null)) ||
+    final hasPreview =
+        (isImage && (downloaded || offer.blobId != null)) ||
         (downloaded && _isVideoName(offer.fileName));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1130,17 +1148,20 @@ class _ChatScreenState extends State<ChatScreen> {
 /// 消息文本渲染：http/https 链接识别为可点击超链接，
 /// 点击用系统默认浏览器打开（externalApplication，不进内嵌 webview）。
 class _LinkifiedText extends StatelessWidget {
-  const _LinkifiedText(this.text, {required this.color});
+  const _LinkifiedText(this.text, {required this.color, this.linkColor});
 
   final String text;
   final Color color;
+  final Color? linkColor;
 
   static final RegExp _urlRegExp = RegExp(
     r'https?://[^\s<>"\)\]\)\u3011\u300d]+',
     caseSensitive: false,
   );
 
-  static final RegExp _tailPunct = RegExp(r'[.,;:!?\)\]\u3011\u300d\u3001\u3002\uff09\uff1b\uff0c]$');
+  static final RegExp _tailPunct = RegExp(
+    r'[.,;:!?\)\]\u3011\u300d\u3001\u3002\uff09\uff1b\uff0c]$',
+  );
 
   String _trimTail(String u) {
     while (u.isNotEmpty && _tailPunct.hasMatch(u)) {
@@ -1164,16 +1185,17 @@ class _LinkifiedText extends StatelessWidget {
       if (m.start > start) {
         spans.add(TextSpan(text: text.substring(start, m.start)));
       }
+      final link = linkColor ?? color;
       spans.add(
         TextSpan(
           text: url,
-          style: const TextStyle(
-            color: Color(0xFF2563EB),
+          style: TextStyle(
+            color: link,
+            fontWeight: FontWeight.w500,
             decoration: TextDecoration.underline,
-            decorationColor: Color(0xFF2563EB),
+            decorationColor: link,
           ),
-          recognizer: TapGestureRecognizer()
-            ..onTap = () => _openUrl(url),
+          recognizer: TapGestureRecognizer()..onTap = () => _openUrl(url),
         ),
       );
       start = m.start + url.length;

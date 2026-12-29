@@ -94,7 +94,7 @@
    - 若检测到目标设备在同局域网且心跳新鲜，直接向对方内嵌 HTTP 服务（MVP）/ `iroh` 本地 QUIC 流（Phase 2）投递。
    - 成功后消息角标显示 **`局域网`**，完全不消耗 VPS 带宽。
 2. **优先级 2：公网 P2P / 实时通道**
-   - MVP 阶段：通过 `anysend-hub` WebSocket 实时加密转发，角标显示 **`在线直转`**。
+   - MVP 阶段：通过 `anysend-hub` WebSocket 实时加密转发（消息列表不再显示传输方式角标，传输方式仅长按气泡在「消息详情」中查看）。
    - Phase 2 阶段（已实现）：`rust_core/`（crate `anysend_iroh`，Cargo 锁定 `iroh 0.35`）提供 iroh endpoint，按对端 `iroh_endpoint_id` 自动尝试 UDP 打洞直连（`P2P`）→ 打不通经 `iroh-relay`（`中继`）。ALPN 为 `anysend/p2p/1`，连接超时 8 秒、单次 IO 超时 12 秒，单条信封上限 2 MB；P2P 只承载已 E2EE 的文本信封，文件仍走 Hub blob；本机缺少 `anysend_iroh` 动态库时自动退化为 Hub 转发。
 3. **优先级 3：离线暂存兜底**
    - 若目标设备不在线，或直连探测超时（默认 2 秒），自动上传密文至 `anysend-hub` 的 `offline_messages`，角标显示 **`离线暂存`**。
@@ -286,3 +286,12 @@ Hub 内置单页管理后台，浏览器访问 `http://<hub>/admin`（或反代�
 | `73e08ae` | SQL 修复 | 修 `users` 建表缺少 `ntfy_topic` 列的问题（CI 覆盖不到的 SQL 层）。 |
 
 **部署与验证（2026-12-28）**：服务端 CI（check + clippy + test）与 Docker 多架构镜像全绿；VPS 已清库重建重新部署，22 项验证全部 PASS（管理页登录拦截、邀请码一次性、`ADMIN_TOKEN` 不能注册、改用户名/密码立即生效、同 Token 重绑恢复原设备、解绑后 Token 立即失效等）。
+
+### 客户端 UI 修订（2026-12-29，v1.1.3+14）
+
+最终状态（Android / Windows 共用同一份 `chat_screen.dart`，双端表现一致）：
+
+- **消息左右分流**：`isMine=true` 的消息整行（气泡 + 送达状态 + 头像）靠右、头像贴最右；`isMine=false` 靠左、头像贴最左。关键实现是消息行 `Row.mainAxisAlignment` 按 `mine` 取 `end` / `start`（此前只设了内层 Column 的 `crossAxisAlignment`，Row 默认 `start` 会让整组贴左）。
+- **链接取色**：链接颜色由气泡底色亮度决定：深底用浅青 `#AEE1FF`、浅底用深蓝 `#1D5BD0`，带下划线并加粗一档；不再固定 `#2563EB`（压在主题色深蓝气泡上几乎不可辨）。
+- **气泡底色**：自己=主题主色深底；对方=浅色模式纯白 + 0.6px 细描边（暗色模式用 `surfaceContainerHighest` + 描边），与页面浅灰背景拉开对比。
+- **传输路径提示移除**：气泡下方不再显示「在线直转 / 局域网 / P2P」角标，只保留必要送达状态（发送中… / 已送达 / 已暂存离线 / 发送失败）；传输方式改为长按气泡在「消息详情」中查看。
