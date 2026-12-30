@@ -802,6 +802,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _inputCtrl.removeListener(_onInputChanged);
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
+    // 离开会话：取消「打开即已读」状态，回列表后新消息重新计未读
+    widget.controller.leaveConversation();
     _searchCtrl.dispose();
     widget.controller.saveDraft(cid, text);
     super.dispose();
@@ -1086,8 +1088,14 @@ class _ChatScreenState extends State<ChatScreen> {
     );
 
     // 只显示送达状态，不再显示「在线直转 / 局域网」等传输路径提示
+    final uploadPct = (m.isMine && m.status == 'sending')
+        ? ctl.sendProgressFor(m.msgId)
+        : null;
     final statusLabel = switch (m.status) {
-      'sending' => '发送中…',
+      'sending' =>
+        (uploadPct == null || uploadPct <= 0 || uploadPct >= 100)
+            ? '发送中…'
+            : '发送中 $uploadPct%',
       'queued_offline' => '已暂存离线',
       'failed' => '发送失败，点按重发',
       'sent' => '已送达',

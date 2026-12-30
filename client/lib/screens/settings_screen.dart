@@ -320,6 +320,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     SelectableText('设备名：${s.deviceName}（${s.deviceId}）'),
                     SelectableText('Hub 地址：${s.serverUrl}'),
                     SelectableText('局域网直连：${c.lanStatusSummary()}'),
+                    SelectableText(
+                      '直连诊断：${c.lanDiagnosticsSummary()}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
                     if (Platform.isWindows) ...[
                       const SizedBox(height: 8),
                       if (_fwOk != false)

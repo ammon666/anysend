@@ -95,6 +95,8 @@ class AnysendController extends ChangeNotifier {
     _msgIds
       ..clear()
       ..addAll(messages.map((m) => m.msgId));
+    // 上次会话卡在「发送中」的消息（息屏被冻结/进程被杀）：恢复为可重发状态
+    recoverStuckMessages();
     // 先用本地缓存的联系人目录渲染，后台再静默刷新
     if (session != null) {
       await convs.load(session!.userId);
@@ -203,6 +205,7 @@ class AnysendController extends ChangeNotifier {
   /// 打开会话：推进已读水位 + 清该系统会话的通知，角标随之递减
   void openConversation(String conversationId) {
     if (conversationId.isEmpty) return;
+    activeConversationId = conversationId;
     clearConversationNotifications(conversationId);
     final mark = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
     final newest = lastActivityAt(conversationId);
@@ -360,6 +363,7 @@ class AnysendController extends ChangeNotifier {
 
   Future<void> logout() async {
     ws.dispose();
+    unawaited(shell.stopNtfyPush());
     await lan.stop();
     await p2p.stop();
     _p2pAttempts.clear();
@@ -424,6 +428,20 @@ class AnysendController extends ChangeNotifier {
       }
     };
     ws.connect(s);
+
+    // 窗口从后台回到前台：当前正打开的会话立即计为已读（角标兜底清零）
+    shell.onWindowFocused = () {
+      if (activeConversationId.isNotEmpty) {
+        openConversation(activeConversationId);
+      }
+    };
+
+    // 安卓：启动息屏推送前台服务（ntfy 订阅），息屏/被冻结后仍能收通知
+    unawaited(shell.startNtfyPush(serverUrl: s.ntfyPublicUrl, topic: s.ntfyTopic));
+
+    // Windows：修复开始菜单/桌面上指向旧安装位置的 Anysend 快捷方式
+    // （指向已删除的旧 exe 时，任务栏按钮图标解析断链显示白块）
+    unawaited(WindowsIntegrationService.fixStaleShortcuts());
 
     lan.onPeersChanged = () => notifyListeners();
     lan.onDirectMessage = (data) {
@@ -946,6 +964,17 @@ class AnysendController extends ChangeNotifier {
     if (_msgIds.contains(msg.msgId)) return;
     _msgIds.add(msg.msgId);
     messages.add(msg);
+    // 会话正打开且用户在看（桌面=窗口有焦点，手机=App 在前台）：
+    // 新消息立刻推进已读水位并撤通知，托盘角标不再挂残留数字
+    if (activeConversationId == msg.conversationId && shell.autoMarkRead) {
+      final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+      final mark = msg.createdAt > nowSec ? msg.createdAt : nowSec;
+      if (convs.markRead(msg.conversationId, mark)) {
+        clearConversationNotifications(msg.conversationId);
+        _syncUnreadBadge();
+        _notifySoon();
+      }
+    }
     messages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
     storage.saveMessages(messages);
     if (!msg.isMine) {
@@ -991,12 +1020,22 @@ class AnysendController extends ChangeNotifier {
   List<ChatMessage> messagesFor(String conversationId) =>
       messages.where((m) => m.conversationId == conversationId).toList();
 
+  /// 离开会话页：取消「打开即已读」状态，回列表后新消息重新计未读
+  void leaveConversation() {
+    activeConversationId = '';
+  }
+
   bool hasFreshLanPeerForUser(String userId) {
     return lan.peers.values.any((p) => p.userId == userId && p.isFresh);
   }
 
   /// 最近一次发送被阻断的原因（供界面弹出提示，读后由界面清除）
   String? lastSendBlockReason;
+
+  /// 当前正打开的会话（空串 = 不在任何会话内）。
+  /// 会话打开且用户正在看 App 时，新消息立即计为已读，
+  /// 修复「消息全读完了托盘还挂着蓝色 1」的角标残留。
+  String activeConversationId = '';
 
   /// 发送文本消息：自动按 局域网 -> Hub在线 -> 离线信箱 顺序降级
   Future<void> sendTextMessage({
@@ -1041,11 +1080,43 @@ class AnysendController extends ChangeNotifier {
     final s = session;
     if (s == null) return;
     final m = messages.where((x) => x.msgId == msgId).firstOrNull;
-    if (m == null || !m.isMine || m.msgType != 'text' || m.status != 'failed') {
+    if (m == null || !m.isMine || m.status != 'failed') {
       return;
     }
     final cid = m.conversationId;
     final isGroup = groups.any((g) => g.groupId == cid);
+
+    // 文件消息：从原消息直接重投（复用同一 msgId，不产生重复气泡）
+    if (m.msgType == 'file_offer') {
+      final offer = m.fileOffer;
+      final path = offer?.localPath;
+      if (offer == null || path == null || path.isEmpty) return;
+      final f = File(path);
+      if (!f.existsSync()) {
+        lastSendBlockReason = '原文件已被移动或删除，无法重发';
+        notifyListeners();
+        return;
+      }
+      _updateMessageStatus(msgId, status: 'sending');
+      try {
+        final plainBytes = await f.readAsBytes();
+        await _startFileDelivery(
+          msgId: msgId,
+          targetUserId: isGroup ? null : cid,
+          groupId: isGroup ? cid : null,
+          plainBytes: plainBytes,
+          fileName: offer.fileName,
+          sha256Hex: offer.sha256,
+        );
+      } catch (_) {
+        _updateMessageStatus(msgId, status: 'failed');
+      }
+      return;
+    }
+
+    if (m.msgType != 'text') {
+      return;
+    }
     _updateMessageStatus(msgId, status: 'sending');
     await _startTextDelivery(
       msgId: msgId,
@@ -1212,6 +1283,30 @@ class AnysendController extends ChangeNotifier {
       ),
     );
 
+    await _startFileDelivery(
+      msgId: msgId,
+      targetUserId: targetUserId,
+      groupId: groupId,
+      plainBytes: plainBytes,
+      fileName: fileName,
+      sha256Hex: sha256Hex,
+    );
+  }
+
+  /// 文件投递主流程（新发与失败重发共用）：
+  /// LAN 直传 → Hub 加密分块上传（带进度）→ 下发 file_offer。
+  Future<void> _startFileDelivery({
+    required String msgId,
+    required String? targetUserId,
+    required String? groupId,
+    required Uint8List plainBytes,
+    required String fileName,
+    required String sha256Hex,
+  }) async {
+    final s = session;
+    if (s == null) return;
+    _inFlightSends.add(msgId);
+    try {
     final targetDevices = _resolveTargetDevices(
       targetUserId: targetUserId,
       groupId: groupId,
@@ -1264,11 +1359,13 @@ class AnysendController extends ChangeNotifier {
           plainBytes,
           fileKey,
         );
+        _setSendProgress(msgId, 0);
         final blobId = await api.uploadEncryptedBlob(
           s,
           encryptedBytes: encryptedBytes,
           sha256Hex: sha256Hex,
           targetDeviceIds: hubTargets.map((d) => d.deviceId).toList(),
+          onProgress: (v) => _setSendProgress(msgId, (v * 100).round()),
         );
 
         // 缩略图：图片消息额外生成 320px 小图，用同一文件密钥单独加密上传。
@@ -1353,6 +1450,42 @@ class AnysendController extends ChangeNotifier {
     } else {
       _updateMessageStatus(msgId, status: 'sent', mode: TransportMode.lan);
     }
+    } finally {
+      _inFlightSends.remove(msgId);
+      _sendProgress.remove(msgId);
+      notifyListeners();
+    }
+  }
+
+  // ---- 发送进度与卡死恢复（问题 6） ----
+
+  /// 在途发送集合：启动恢复时跳过这些消息，避免误判为卡死
+  final Set<String> _inFlightSends = {};
+  /// msgId → 上传进度百分比（0-100），气泡「发送中 45%」
+  final Map<String, int> _sendProgress = {};
+
+  void _setSendProgress(String msgId, int pct) {
+    _sendProgress[msgId] = pct;
+    notifyListeners();
+  }
+
+  /// 气泡显示的上传进度（无进度显示时返回 null）
+  int? sendProgressFor(String msgId) => _sendProgress[msgId];
+
+  /// 启动时恢复卡死的「发送中」消息：
+  /// 上一次会话里息屏被冻结/进程被杀，上传永远停在发送中，没有任何兜底。
+  /// 超过 2 分钟仍为 sending 的自己消息一律转「失败，点按重发」。
+  void recoverStuckMessages() {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    var changed = false;
+    for (final m in messages) {
+      if (!m.isMine || m.status != 'sending') continue;
+      if (_inFlightSends.contains(m.msgId)) continue;
+      if (now - m.createdAt <= 120) continue;
+      _updateMessageStatus(m.msgId, status: 'failed');
+      changed = true;
+    }
+    if (changed) notifyListeners();
   }
 
   /// 下载并解密来自 Hub 的离线文件，成功后 ACK 让服务端清理引用计数
@@ -1520,6 +1653,16 @@ class AnysendController extends ChangeNotifier {
     final names = fresh.map((v) => v.deviceName).toSet().toList();
     final ips = fresh.map((v) => v.ip).toSet().take(2).toList();
     return '局域网直连中：${names.join('、')}（${ips.join(', ')}）';
+  }
+
+  /// 设置页展示的局域网直连诊断信息（定位发现成功率问题用）
+  String lanDiagnosticsSummary() {
+    final d = lan.diagnostics();
+    final err = (d['lastDirectError'] as String?) ?? '';
+    return '已发声标 ${d['beaconsSent']} 轮（最近一轮 ${d['lastBeaconTargets']} 个目标）；'
+        '收到广播 ${d['packetsReceived']} 包，最近来源 ${d['lastPacketSource']}；'
+        '可见对端 ${d['peerCount']} 个；直连发送 成功 ${d['directOk']} / 失败 ${d['directFail']}'
+        '${err.isEmpty ? '' : '，最近失败：$err'}';
   }
 
   Future<String?> ensureCachedMedia(ChatMessage msg) async {

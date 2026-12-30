@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:path/path.dart' as p;
 
 /// Windows 集成：右键菜单（二级子菜单「发送给自己 / 发送给…」）、「发送到」子菜单，
 /// 以及单实例文件转发 IPC（把外部分享的第二实例参数转交给已运行实例）。
@@ -107,6 +109,63 @@ class WindowsIntegrationService {
       return res.exitCode == 0;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// 修复开始菜单/桌面上指向旧安装位置的 Anysend 快捷方式。
+  /// 快捷方式指向已删除的旧 exe（如 Downloads 里解压后删掉的目录）时，
+  /// Windows 任务栏按钮的图标解析断链，显示成白色空块。
+  /// 启动时自愈：把名字含 Anysend、目标失效或指向旧 anysend_client.exe
+  /// 的快捷方式改写到当前安装位置。
+  static Future<void> fixStaleShortcuts() async {
+    if (!Platform.isWindows) return;
+    final exe = Platform.resolvedExecutable.replaceAll('"', '');
+    final exeDir = p.dirname(exe);
+    final dirs = <String>[
+      if (Platform.environment['APPDATA'] != null)
+        p.join(Platform.environment['APPDATA']!, r'Microsoft\Windows\Start Menu\Programs'),
+      if (Platform.environment['USERPROFILE'] != null)
+        p.join(Platform.environment['USERPROFILE']!, 'Desktop'),
+    ];
+    final ps = [
+      "\$dirs = @(" + dirs.map((d) => "'" + d.replaceAll("'", "''") + "'").join(',') + ")",
+      "foreach (\$d in \$dirs) { if (Test-Path \$d) { \$list += \$d } }",
+      "\$wsh = New-Object -ComObject WScript.Shell",
+      "\$exe = '" + exe.replaceAll("'", "''") + "'",
+      "\$exeDir = '" + exeDir.replaceAll("'", "''") + "'",
+      "\$fixed = 0",
+      "foreach (\$d in \$list) {",
+      "  Get-ChildItem \$d -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { \$_.BaseName -like '*Anysend*' } | ForEach-Object {",
+      "    try {",
+      "      \$s = \$wsh.CreateShortcut(\$_.FullName)",
+      "      \$t = \$s.TargetPath",
+      "      if (\$t -and \$t -ne \$exe) {",
+      "        \$tExists = Test-Path \$t",
+      "        \$tName = [System.IO.Path]::GetFileName(\$t).ToLower()",
+      "        if (-not \$tExists -or \$tName -eq 'anysend_client.exe') {",
+      "          \$s.TargetPath = \$exe",
+      "          \$s.IconLocation = \$exe + ',0'",
+      "          \$s.WorkingDirectory = \$exeDir",
+      "          \$s.Save()",
+      "          \$fixed++",
+      "        }",
+      "      }",
+      "    } catch {}",
+      "  }",
+      "}",
+      "Write-Output \$fixed",
+    ].join("; ");
+    try {
+      final res = await Process.run('powershell', [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        ps,
+      ]);
+      debugPrint('fixStaleShortcuts fixed=${(res.stdout as String).trim()}');
+    } catch (e) {
+      debugPrint('fixStaleShortcuts failed: \$e');
     }
   }
 

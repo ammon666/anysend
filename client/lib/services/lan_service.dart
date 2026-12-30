@@ -24,6 +24,63 @@ class LanService {
   /// 诊断信息：最近一次信标的目标地址数（含定向广播），0 = 未发出
   int lastBeaconTargetCount = 0;
   DateTime? lastBeaconAt;
+  // 直连诊断计数（设置页展示，定位发现成功率问题）
+  int beaconsSent = 0;
+  int packetsReceived = 0;
+  String lastPacketSource = '';
+  int directOk = 0;
+  int directFail = 0;
+  String lastDirectError = '';
+
+  /// 设置页展示的诊断快照
+  Map<String, dynamic> diagnostics() => {
+        'beaconsSent': beaconsSent,
+        'lastBeaconTargets': lastBeaconTargetCount,
+        'packetsReceived': packetsReceived,
+        'lastPacketSource': lastPacketSource,
+        'peerCount': peers.values.where((v) => v.isFresh).length,
+        'directOk': directOk,
+        'directFail': directFail,
+        'lastDirectError': lastDirectError,
+      };
+
+  /// 由 IP + 子网掩码自算定向广播地址。
+  /// 安卓上 InterfaceAddress.broadcast 几乎恒为 null，
+  /// 不自算的话手机只能发 255.255.255.255，常被路由器/VPN 吞掉，
+  /// 电脑端收不到声标 → 发现成功率低。
+  String? _directedBroadcast(String ip, String netmask) {
+    int toInt(String s) {
+      final v = int.tryParse(s);
+      return (v == null || v < 0 || v > 255) ? -1 : v;
+    }
+
+    final ipParts = ip.split('.');
+    final mParts = netmask.split('.');
+    if (ipParts.length != 4 || mParts.length != 4) return null;
+    var v = 0;
+    var m = 0;
+    for (var i = 0; i < 4; i++) {
+      final a = toInt(ipParts[i]);
+      final b = toInt(mParts[i]);
+      if (a < 0 || b < 0) return null;
+      v = (v << 8) | a;
+      m = (m << 8) | b;
+    }
+    // 掩码必须是从高位开始的连续 1；异常掩码按 /24 兜底
+    var prefix = 0;
+    for (var i = 31; i >= 0; i--) {
+      if ((m >> i) & 1 == 1) {
+        prefix++;
+      } else {
+        break;
+      }
+    }
+    final inv = (~m) & 0xFFFFFFFF;
+    if (prefix == 0 || (inv & (inv + 1)) != 0) m = 0xFFFFFF00;
+    final host = (~m) & 0xFFFFFFFF;
+    final bc = (v & m) | host;
+    return '${(bc >> 24) & 255}.${(bc >> 16) & 255}.${(bc >> 8) & 255}.${bc & 255}';
+  }
 
   void Function(Map<String, dynamic> messageJson)? onDirectMessage;
   void Function(String fileName, String savedPath, Map<String, String> meta)?
@@ -58,7 +115,7 @@ class LanService {
 
       _sendBeacon(session);
       _beaconTimer = Timer.periodic(
-        const Duration(seconds: 4),
+        const Duration(seconds: 3),
         (_) => _sendBeacon(session),
       );
       _pruneTimer = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -97,8 +154,12 @@ class LanService {
       );
       for (final itf in ifs) {
         for (final a in itf.addresses) {
-          final bc = a.broadcast?.address;
-          if (bc != null && bc != '255.255.255.255') targets.add(bc);
+          // 安卓上 broadcast 为 null 时由 IP+掩码自算定向广播
+          final bc = a.broadcast?.address ??
+              _directedBroadcast(a.address.address, a.netmask.address);
+          if (bc != null && bc.isNotEmpty && bc != '255.255.255.255') {
+            targets.add(bc);
+          }
         }
       }
     } catch (_) {}
@@ -112,6 +173,7 @@ class LanService {
     }
     lastBeaconTargetCount = sent;
     lastBeaconAt = DateTime.now();
+    beaconsSent++;
   }
 
   void _handleUdpPacket(Datagram dg, ClientSession session) {
@@ -119,6 +181,8 @@ class LanService {
       final raw = utf8.decode(dg.data);
       final j = jsonDecode(raw) as Map<String, dynamic>;
       if (j['magic'] != 'anysend-lan-v1') return;
+      packetsReceived++;
+      lastPacketSource = dg.address.address;
       final deviceId = j['device_id'] as String?;
       if (deviceId == null || deviceId == session.deviceId) return;
 
@@ -157,8 +221,16 @@ class LanService {
             body: jsonEncode(payload),
           )
           .timeout(const Duration(milliseconds: 1600));
-      return resp.statusCode == 200;
-    } catch (_) {
+      if (resp.statusCode == 200) {
+        directOk++;
+        return true;
+      }
+      directFail++;
+      lastDirectError = 'HTTP ${resp.statusCode}';
+      return false;
+    } catch (e) {
+      directFail++;
+      lastDirectError = e.toString();
       return false;
     }
   }
@@ -182,8 +254,16 @@ class LanService {
             body: bytes,
           )
           .timeout(const Duration(minutes: 5));
-      return resp.statusCode == 200;
-    } catch (_) {
+      if (resp.statusCode == 200) {
+        directOk++;
+        return true;
+      }
+      directFail++;
+      lastDirectError = 'HTTP ${resp.statusCode}';
+      return false;
+    } catch (e) {
+      directFail++;
+      lastDirectError = e.toString();
       return false;
     }
   }

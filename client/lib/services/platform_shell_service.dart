@@ -1,6 +1,7 @@
 // ignore_for_file: deprecated_member_use
 // ignore_for_file: unnecessary_override
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -17,8 +18,15 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart'
 import 'package:local_notifier/local_notifier.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:tray_manager/legacy.dart' as tray;
 import 'package:window_manager/legacy.dart' as wm;
+
+/// 息屏推送配置键（保活 isolate 与主 isolate 共享 SharedPreferences）
+const String pushEnabledKey = 'anysend_push_enabled';
+const String pushServerKey = 'anysend_push_server';
+const String pushTopicKey = 'anysend_push_topic';
+const String pushIdsKey = 'anysend_push_ids';
 
 /// Android 前台保活服务的后台 isolate 入口。
 @pragma('vm:entry-point')
@@ -26,15 +34,140 @@ void anysendForegroundTaskCallback() {
   FlutterForegroundTask.setTaskHandler(_AnysendKeepAliveHandler());
 }
 
+/// 息屏推送：保活 isolate 里长连自建 ntfy（WebSocket），
+/// 息屏 / App 被冻结 / WS 断线后仍能收到「有新消息」系统通知。
+/// 正文不在推送里（推送只有提示语），回到 App 再解密拉取，无敏感泄露。
 class _AnysendKeepAliveHandler extends TaskHandler {
-  @override
-  Future<void> onStart(DateTime timestamp, TaskStarter starter) async {}
+  WebSocketChannel? _pushWs;
+  bool _connecting = false;
 
   @override
-  void onRepeatEvent(DateTime timestamp) {}
+  Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
+    await _ensurePush();
+  }
 
   @override
-  Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {}
+  void onRepeatEvent(DateTime timestamp) {
+    // 保活心跳顺带做推送通道健康检查：断了重连、关了断开
+    unawaited(_ensurePush());
+  }
+
+  @override
+  void onReceiveData(Object data) {
+    // 主 isolate 更新推送配置后立即生效，不用等下一个心跳
+    unawaited(_ensurePush());
+  }
+
+  @override
+  Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {
+    try {
+      _pushWs?.sink.close();
+    } catch (_) {}
+    _pushWs = null;
+  }
+
+  Future<void> _ensurePush() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final enabled = prefs.getBool(pushEnabledKey) ?? false;
+      if (!enabled) {
+        try {
+          await _pushWs?.sink.close();
+        } catch (_) {}
+        _pushWs = null;
+        return;
+      }
+      if (_pushWs != null) return;
+      if (_connecting) return;
+      _connecting = true;
+      try {
+        final server = prefs.getString(pushServerKey) ?? '';
+        final topic = prefs.getString(pushTopicKey) ?? '';
+        if (server.isEmpty || topic.isEmpty) return;
+        await _initIsolateNotifications();
+        final base = server.trim().replaceAll(RegExp(r'/+$'), '');
+        final wsBase = base.startsWith('https://')
+            ? base.replaceFirst('https://', 'wss://')
+            : base.replaceFirst('http://', 'ws://');
+        final channel = WebSocketChannel.connect(Uri.parse('$wsBase/$topic/ws'));
+        _pushWs = channel;
+        await channel.ready.catchError((_) => {});
+        channel.stream.listen(
+          (raw) {
+            if (raw is String) _handlePushEvent(raw, topic);
+          },
+          onError: (_) {
+            _pushWs = null;
+          },
+          onDone: () {
+            _pushWs = null;
+          },
+          cancelOnError: true,
+        );
+      } catch (_) {
+        _pushWs = null;
+      } finally {
+        _connecting = false;
+      }
+    } catch (_) {}
+  }
+
+  void _handlePushEvent(String raw, String topic) {
+    try {
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      // ntfy WS 事件：message / open / keepalive，只对 message 发通知
+      if (j['event'] != 'message') return;
+      final id = (j['id'] as String?) ?? DateTime.now().toIso8601String();
+      final title = (j['title'] as String?) ?? 'Anysend';
+      final body = (j['message'] as String?) ?? '有新消息';
+      unawaited(_notifyPush(id, title, body));
+    } catch (_) {}
+  }
+
+  Future<void> _notifyPush(String id, String title, String body) async {
+    try {
+      final plugin = _isolateNotifications;
+      if (plugin == null) return;
+      // 固定段位 id，主 isolate 回到 App 后按同一 id 集合清除
+      final nid = 100000 + (id.hashCode.abs() % 90000);
+      final prefs = await SharedPreferences.getInstance();
+      final ids = prefs.getStringList(pushIdsKey) ?? <String>[];
+      if (!ids.contains('$nid')) ids.add('$nid');
+      if (ids.length > 30) ids.removeRange(0, ids.length - 30);
+      await prefs.setStringList(pushIdsKey, ids);
+      await plugin.show(
+        id: nid,
+        title: title,
+        body: body,
+        notificationDetails: const NotificationDetails(
+          android: AndroidNotificationDetails(
+            'anysend_messages',
+            'Anysend 新消息',
+            channelDescription: '收到新消息时的系统通知',
+            importance: Importance.high,
+            priority: Priority.high,
+            // 锁屏可见 + 横幅：息屏也能看到提醒
+            visibility: NotificationVisibility.public,
+            category: AndroidNotificationCategory.message,
+          ),
+        ),
+        payload: 'anysend_push',
+      );
+    } catch (_) {}
+  }
+
+  FlutterLocalNotificationsPlugin? _isolateNotifications;
+
+  Future<void> _initIsolateNotifications() async {
+    if (_isolateNotifications != null) return;
+    final plugin = FlutterLocalNotificationsPlugin();
+    await plugin.initialize(
+      const InitializationSettings(
+        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+      ),
+    );
+    _isolateNotifications = plugin;
+  }
 }
 
 /// 平台系统集成（Phase 2）：
@@ -316,14 +449,22 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   int unreadCount = 0;
   bool _isWindowFocused = false;
 
+  /// 供 controller 判断「用户此刻是否在看 App」：
+  /// 桌面看窗口焦点，移动端看前后台。用于「会话开着 = 新消息立即已读」。
+  bool get autoMarkRead => _isDesktopWindows ? _isWindowFocused : appForeground;
+
   /// App 是否在前台（前台时不再弹系统通知，回前台时清空旧通知）
   bool appForeground = true;
   bool _badgeActive = false;
+
+  /// 窗口重新回到前台时的回调（controller 借此把当前会话立即标记已读）
+  void Function()? onWindowFocused;
 
   @override
   void onWindowFocus() {
     _isWindowFocused = true;
     _clearUnread();
+    onWindowFocused?.call();
     // 窗口回到前台，说明用户已经看到消息，桌面 Toast 一并撤掉
     unawaited(cancelAllNotifications());
   }
@@ -338,6 +479,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     appForeground = true;
     // 用户已经手动打开 App，通知栏里的历史消息一律清掉
     unawaited(cancelAllNotifications());
+    unawaited(clearPushNotifications());
   }
 
   /// App 退到后台：允许继续弹系统通知
@@ -381,6 +523,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   void _clearUnread() {
     if (!_isDesktopWindows) return;
     _stopTaskbarFlash();
+    _stopTrayFlash();
   }
 
   int _hwndCache = 0;
@@ -388,32 +531,51 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   Timer? _trayFlashTimer;
   String _badgeIconPath = 'assets/tray_icon.ico';
 
-  /// 收到新消息：托盘图标红蓝交替闪烁约 2.5s，结束后恢复原角标状态。
-  /// 收到新角标同步时会被打断，以最新状态为准。
+  /// 托盘闪烁代次：角标状态刷新时递增，旧闪烁定时器据此自行退出，
+  /// 避免「取消后仍有一拍 setIcon 在途」把托盘图标留成闪烁状态
+  int _flashGen = 0;
+
+  void _stopTrayFlash() {
+    _flashGen++;
+    try {
+      _trayFlashTimer?.cancel();
+      _trayFlashTimer = null;
+      unawaited(tray.trayManager.setIcon(_badgeIconPath));
+    } catch (_) {}
+  }
+
+  /// 收到新消息：托盘图标红蓝交替闪烁，直到窗口回到前台（用户查看）才停。
+  /// 角标状态刷新或重新闪烁时打断上一轮，以最新状态为准。
   Future<void> flashTrayIncoming() async {
     if (!_isDesktopWindows || !_trayReady) return;
     try {
       _trayFlashTimer?.cancel();
+      final gen = ++_flashGen;
       final base = _badgeIconPath;
       final flashPath = await _writeTrayBadgePngFile(
-        unreadCount,
+        unreadCount < 1 ? 1 : unreadCount,
         const ui.Color(0xFFDC2626),
         'anysend_tray_flash.png',
       );
       if (flashPath == null) return;
       var tick = 0;
       final timer = Timer.periodic(const Duration(milliseconds: 420), (t) async {
+        // 用户回到窗口（已查看）或角标被刷新：停止闪烁并恢复原图标
+        if (_isWindowFocused || gen != _flashGen) {
+          t.cancel();
+          if (gen == _flashGen) {
+            _trayFlashTimer = null;
+            try {
+              await tray.trayManager.setIcon(_badgeIconPath);
+            } catch (_) {}
+          }
+          return;
+        }
         tick++;
         final on = tick.isOdd;
         try {
           await tray.trayManager.setIcon(on ? flashPath : base);
         } catch (_) {}
-        if (tick >= 6) {
-          t.cancel();
-          try {
-            await tray.trayManager.setIcon(base);
-          } catch (_) {}
-        }
       });
       _trayFlashTimer = timer;
     } catch (_) {}
@@ -486,6 +648,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     try {
       // 新的角标状态生效前，先停掉进行中的闪烁，避免旧计时器把图标改回去
       _trayFlashTimer?.cancel();
+      _flashGen++;
       if (unreadCount <= 0) {
         _badgeActive = false;
         _badgeIconPath = 'assets/tray_icon.ico';
@@ -550,6 +713,64 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     final img = await picture.toImage(64, 64);
     final data = await img.toByteData(format: ui.ImageByteFormat.png);
     return data?.buffer.asUint8List();
+  }
+
+  // ---- 安卓息屏推送（保活 isolate 内长连 ntfy，配置经 SharedPreferences 传递） ----
+
+  /// 启动息屏推送：写好 ntfy 配置并确保保活前台服务在跑，
+  /// 服务里的后台 isolate 会长连订阅 ntfy 主题，息屏/被冻结后仍收通知。
+  Future<void> startNtfyPush({
+    required String serverUrl,
+    required String topic,
+  }) async {
+    if (!_isAndroid) return;
+    if (serverUrl.isEmpty || topic.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(pushServerKey, serverUrl);
+      await prefs.setString(pushTopicKey, topic);
+      await prefs.setBool(pushEnabledKey, true);
+      await _notifyPushConfigChanged();
+    } catch (e) {
+      debugPrint('ntfy push start failed: $e');
+    }
+  }
+
+  /// 停止息屏推送（解绑/退出登录时）：关配置并清掉已挂的通知
+  Future<void> stopNtfyPush() async {
+    if (!_isAndroid) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(pushEnabledKey, false);
+      await _notifyPushConfigChanged();
+      await clearPushNotifications();
+    } catch (_) {}
+  }
+
+  /// 通知保活 isolate 重读推送配置（服务在跑时立即生效）
+  Future<void> _notifyPushConfigChanged() async {
+    try {
+      FlutterForegroundTask.sendDataToTask(
+        {'push_config': DateTime.now().toIso8601String()},
+      );
+    } catch (_) {}
+  }
+
+  /// 清掉推送服务挂的通知栏消息（回到 App 即视为已看到）
+  Future<void> clearPushNotifications() async {
+    if (!_isAndroid) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final ids = prefs
+          .getStringList(pushIdsKey)
+          ?.map((v) => int.tryParse(v))
+          .whereType<int>()
+          .toList();
+      for (final id in ids ?? const <int>[]) {
+        await _localNotifications.cancel(id: id);
+      }
+      await prefs.setStringList(pushIdsKey, <String>[]);
+    } catch (_) {}
   }
 
   Future<void> showMainWindow() async {
@@ -745,7 +966,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
       iosNotificationOptions: const IOSNotificationOptions(),
       foregroundTaskOptions: ForegroundTaskOptions(
         eventAction: ForegroundTaskEventAction.repeat(60000),
-        autoRunOnBoot: false,
+        autoRunOnBoot: true,
         allowWakeLock: true,
         allowWifiLock: true,
       ),
