@@ -18,7 +18,7 @@
 - `kind = 2`：收到信封，`peer` = 对端 endpoint_id，`payload` = 信封 JSON
 - `kind = 3`：发送结果，`peer` = 目标 endpoint_id，`payload` = `"ok"` / `"err"`
 
-cfg_json：`{"relay_url":"http://149.118.43.128:3340","alpn":"anysend/p2p/1"}`（两项均可省略）。
+cfg_json：`{"relay_url":"http://203.0.113.10:3340","alpn":"anysend/p2p/1"}`（两项均可省略）。
 
 ## 线上协议
 

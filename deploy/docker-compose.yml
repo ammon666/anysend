@@ -1,9 +1,9 @@
 # ==============================================================================
 # Anysend 服务端 Docker Compose（域名版：仅通过 NPM 反向代理访问）
 # - anysend-hub：容器内监听 8080，不再发布宿主机端口；
-#   外部访问 https://anysend-hub.664577.xyz（Nginx Proxy Manager -> anysend-hub:8080）
+#   外部访问 https://anysend-hub.example.com（Nginx Proxy Manager -> anysend-hub:8080）
 # - ntfy：容器内监听 80，不再发布宿主机端口；
-#   外部访问 https://anysend-ntfy.664577.xyz（NPM -> anysend-ntfy:80，已开 WebSocket 升级）
+#   外部访问 https://anysend-ntfy.example.com（NPM -> anysend-ntfy:80，已开 WebSocket 升级）
 # - iroh-relay：仍发布 3340/tcp 与 3478/udp（P2P 中转需要裸 TCP/UDP，不走反代）
 # - 三个容器与 NPM 同在 1panel-network，反代按容器名解析
 # ==============================================================================
@@ -19,11 +19,11 @@ services:
       - DATA_DIR=/data
       - ADMIN_TOKEN=${ANYSEND_ADMIN_TOKEN:-change-me-admin-token-please-use-random}
       # 域名版：绑定 Token、Blob 上传地址、Webhook 调用地址均以此域名为准
-      - PUBLIC_URL=https://anysend-hub.664577.xyz
-      - RELAY_URL=http://149.118.43.128:3340
+      - PUBLIC_URL=https://anysend-hub.example.com
+      - RELAY_URL=http://203.0.113.10:3340
       - NTFY_ENABLED=${NTFY_ENABLED:-true}
       - NTFY_INTERNAL_URL=http://anysend-ntfy:80
-      - NTFY_PUBLIC_URL=https://anysend-ntfy.664577.xyz
+      - NTFY_PUBLIC_URL=https://anysend-ntfy.example.com
       - NTFY_TOKEN=${NTFY_TOKEN:-}
       - MAX_BLOB_SIZE_MB=${ANYSEND_MAX_BLOB_SIZE_MB:-512}
       - MAX_TOTAL_BLOBS_GB=${ANYSEND_MAX_TOTAL_BLOBS_GB:-20}
@@ -57,7 +57,7 @@ services:
     command: ["serve"]
     environment:
       - TZ=${TZ:-Asia/Shanghai}
-      - NTFY_BASE_URL=https://anysend-ntfy.664577.xyz
+      - NTFY_BASE_URL=https://anysend-ntfy.example.com
       - NTFY_LISTEN_HTTP=:80
       - NTFY_BEHIND_PROXY=true
       - NTFY_CACHE_FILE=/var/cache/ntfy/cache.db

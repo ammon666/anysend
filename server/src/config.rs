@@ -74,7 +74,7 @@ impl AppConfig {
             admin_token: env::var("ADMIN_TOKEN").unwrap_or_else(|_| "change-me-admin-token".into()),
             session_secret: String::new(),
             public_url: env::var("PUBLIC_URL")
-                .unwrap_or_else(|_| "https://anysend-hub.664577.xyz".into())
+                .unwrap_or_else(|_| "https://anysend-hub.example.com".into())
                 .trim_end_matches('/')
                 .to_string(),
             relay_url: env::var("RELAY_URL")
@@ -87,7 +87,7 @@ impl AppConfig {
                 .trim_end_matches('/')
                 .to_string(),
             ntfy_public_url: env::var("NTFY_PUBLIC_URL")
-                .unwrap_or_else(|_| "https://anysend-ntfy.664577.xyz".into())
+                .unwrap_or_else(|_| "https://anysend-ntfy.example.com".into())
                 .trim_end_matches('/')
                 .to_string(),
             ntfy_token,

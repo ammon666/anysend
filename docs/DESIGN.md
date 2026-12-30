@@ -191,9 +191,9 @@ Content-Type: application/json
 
 | 服务 | 容器名 | 容器内监听 | 宿主机映射（验证版） | 对外地址 | 关键配置 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Hub | `anysend-hub` | `8080`（`BIND_ADDR=0.0.0.0:8080`） | `18080:8080` | `http://149.118.43.128:18080` | `PUBLIC_URL`、`RELAY_URL`、`NTFY_PUBLIC_URL`、`NTFY_INTERNAL_URL` 等（见 8.4） |
-| iroh-relay | `anysend-iroh-relay` | `3340/tcp`（`http_bind_addr`） | `3340:3340`、`3478:3478/udp` | `http://149.118.43.128:3340` | `deploy/iroh-relay/config.toml` |
-| ntfy | `anysend-ntfy` | `80`（`NTFY_LISTEN_HTTP=:80`） | `8081:80` | `http://149.118.43.128:8081` | `NTFY_*` 环境变量 |
+| Hub | `anysend-hub` | `8080`（`BIND_ADDR=0.0.0.0:8080`） | `18080:8080` | `http://203.0.113.10:18080` | `PUBLIC_URL`、`RELAY_URL`、`NTFY_PUBLIC_URL`、`NTFY_INTERNAL_URL` 等（见 8.4） |
+| iroh-relay | `anysend-iroh-relay` | `3340/tcp`（`http_bind_addr`） | `3340:3340`、`3478:3478/udp` | `http://203.0.113.10:3340` | `deploy/iroh-relay/config.toml` |
+| ntfy | `anysend-ntfy` | `80`（`NTFY_LISTEN_HTTP=:80`） | `8081:80` | `http://203.0.113.10:8081` | `NTFY_*` 环境变量 |
 
 - **宿主机 8080 让给 1Panel 已有服务**，Hub 改映射到 `18080`；容器内 Hub 仍监听 `8080`，所以 `deploy/openresty/hub.conf.example` 里写的仍是 `anysend-hub:8080`。
 - 三个服务都加入已存在的外部网络 `1panel-network`（`external: true`），不新建网络；后续切域名时 OpenResty 直接用容器名反代。
@@ -224,7 +224,7 @@ Content-Type: application/json
 ### 8.5 健康检查与 502 的由来
 
 - Hub 是纯 API 服务，**根路径 `/` 没有页面**（404 属正常），健康检查看 `GET /health` → `{"status":"ok","service":"anysend-hub"}`；`GET /api/v1/info` 可核对 `public_url`、`relay_url`、`ntfy_enabled`、`ntfy_public_url` 等实际生效值。
-- 之前访问 `http://149.118.43.128:8080` 返回 **502 Bad Gateway** 的原因：Hub 当时没有把端口发布到宿主机，宿主机 8080 上应答的是配域名时留下的 1Panel OpenResty 站点，它的上游指向不可达的地址，于是 OpenResty 回 502。验证版不再经 OpenResty，由 Hub 直接在宿主机 `18080` 对外提供；切回域名时再按 `deploy/openresty/*.conf.example` 反代到 `anysend-hub:8080` / `anysend-iroh-relay:3340` / `anysend-ntfy:80`（三者都在 `1panel-network` 内）。
+- 之前访问 `http://203.0.113.10:8080` 返回 **502 Bad Gateway** 的原因：Hub 当时没有把端口发布到宿主机，宿主机 8080 上应答的是配域名时留下的 1Panel OpenResty 站点，它的上游指向不可达的地址，于是 OpenResty 回 502。验证版不再经 OpenResty，由 Hub 直接在宿主机 `18080` 对外提供；切回域名时再按 `deploy/openresty/*.conf.example` 反代到 `anysend-hub:8080` / `anysend-iroh-relay:3340` / `anysend-ntfy:80`（三者都在 `1panel-network` 内）。
 
 ---
 
