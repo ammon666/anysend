@@ -1,6 +1,6 @@
 # Anysend
 
-> 类 LocalSend 的局域网极速传输 + 互联网跨网中转 + 端到端加密离线消息/文件 + 自建 ntfy 无 GMS 推送。Android / Windows 双端共用一套 Flutter 代码，服务端为 Rust（Axum + SQLite）单镜像。
+> 面向小团队 / 家庭 / 个人多设备（**< 50 人**）的开源软件：类 LocalSend 的局域网极速互传 + 互联网跨网中转 + 端到端加密离线消息/文件 + 自建 ntfy 无 GMS 推送。Android / Windows 双端共用一套 Flutter 代码，服务端为 Rust（Axum + SQLite）单镜像。
 
 **当前版本：`v1.1.9+20`**（客户端与服务端同仓库，发布走 GitHub Releases，客户端内置自动更新）。
 
@@ -53,7 +53,7 @@ Hub 对外通过反向代理（HTTPS + WebSocket 升级）暴露，示例地址�
 - 同账号多设备、设备名标注、群聊/设备间互发；消息搜索、图片缩略图（发送端本地生成长边 320px、与原图同密钥单独加密，列表秒显）。
 - 局域网直连：遍历所有 IPv4 网卡子网定向广播（VPN 场景可用），直连中显示对端设备名与 IP；iroh P2P 加密中继通道，失败自动回退 Hub。
 - ntfy 无 GMS 推送 + Android 前台保活、锁屏电池优化白名单设置项；点通知直达对应会话（Android payload 路由 / Windows Toast 点击唤起）。
-- Webhook 接入（secret 掩码展示，完整值仅创建时一次性返回）。
+- Webhook 接入：Bearer Token / HMAC-SHA256 鉴权，可把 NAS、监控、GitHub 通知推给用户/群并同步触发 ntfy；secret 掩码展示，完整值仅创建时一次性返回。
 
 ### 客户端体验（Windows / Android）
 
@@ -64,7 +64,7 @@ Hub 对外通过反向代理（HTTPS + WebSocket 升级）暴露，示例地址�
 
 ### 安全基线
 
-- 端到端加密：X25519 密钥协商 + XChaCha20-Poly1305 信封，服务端只存密文。
+- 端到端加密：X25519 密钥协商 + HKDF-SHA256 派生 + XChaCha20-Poly1305 信封，服务端只存密文。
 - 密码 Argon2id（旧 `salt$sha256` 仅保留校验兼容）；登录/注册/管理登录内存令牌桶限速，超限 429；敏感比较常量时间。
 - 会话密钥隔离：管理会话由 `ADMIN_TOKEN` 派生；用户会话与绑定 Token 用库内持久化独立 `session_secret`，轮换 ADMIN_TOKEN 不影响绑定与投递（已实测）。
 - 投递校验：`send_message` 校验发件人公钥与收件设备归属；网页模板无内插用户数据（XSS 加固）；设备名/用户名可控数据全部走事件委托传参。
@@ -84,7 +84,7 @@ curl https://anysend-hub.example.com/health
 
 ### 客户端
 
-- 从 GitHub Releases 下载对应平台的安装包（Windows：`anysend-setup-*.exe`；Android：`anysend-android-*.apk`），或使用应用内自动更新。
+- 从 GitHub Releases 下载对应平台的安装包（Windows：`anysend-setup-*.exe`；Android：`anysend-android-*.apk`），或使用应用内自动更新；全部产物由 GitHub Actions 自动编译发布（服务端 Docker 镜像推送 GHCR）。
 - 首次使用：网页 `/user` 登录 → 生成绑定 Token → 客户端粘贴绑定即可（无需手填服务器地址）。
 
 ## 仓库结构
@@ -94,8 +94,9 @@ server/          Rust Axum 服务端（anysend-hub 镜像源码）
 client/          Flutter 客户端（Android + Windows）
 rust_core/       iroh P2P 核心（C ABI，供客户端 FFI 调用）
 installer/       Windows Inno Setup 安装器（防火墙/右键菜单安装时注册）
-deploy/          Docker Compose、iroh-relay 配置、反代示例
+deploy/          Docker Compose（默认接入外部 1panel-network）、iroh-relay 配置、反代示例
 docs/            DESIGN.md（设计）、DEPLOY.md（部署运维）
+.github/workflows/  GitHub Actions：CI、双端客户端构建、Docker 镜像、发布
 ```
 
 ## 文档版本
