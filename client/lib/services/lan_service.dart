@@ -154,20 +154,20 @@ class LanService {
       );
       for (final itf in ifs) {
         for (final a in itf.addresses) {
-          // SDK 不给 broadcast 时由 IP+掩码自算定向广播
-          final ip = a.address.address;
-          final p = a.ipPrefixLength;
-          final inv = p <= 0 || p > 32 ? 8 : p; // 异常前缀按 /24 兜底
+          // 优先用 SDK 自带 broadcast，缺省时由 IP+前缀自算定向广播
+          final ip = a.address;
+          final p = a.prefixLength;
+          final inv = p <= 0 || p > 32 ? 24 : p; // 异常前缀按 /24 兜底
           final m = inv >= 32
               ? 0xFFFFFFFF
               : (0xFFFFFFFF << (32 - inv)) & 0xFFFFFFFF;
           final mask = [
-            (m >>> 24) & 0xFF,
-            (m >>> 16) & 0xFF,
-            (m >>> 8) & 0xFF,
+            (m >> 24) & 0xFF,
+            (m >> 16) & 0xFF,
+            (m >> 8) & 0xFF,
             m & 0xFF,
           ].join('.');
-          final bc = _directedBroadcast(ip, mask);
+          final bc = a.broadcast?.address ?? _directedBroadcast(ip, mask);
           if (bc != null && bc.isNotEmpty && bc != '255.255.255.255') {
             targets.add(bc);
           }
