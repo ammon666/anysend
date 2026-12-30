@@ -10,8 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use iroh::endpoint::presets;
-use iroh::{Endpoint, EndpointAddr, NodeId, RelayMap, RelayMode, RelayUrl, SecretKey};
+use iroh::{Endpoint, NodeId, RelayMap, RelayMode, RelayUrl, SecretKey};
 use serde::Deserialize;
 use tokio::runtime::Runtime;
 
@@ -79,8 +78,8 @@ fn run_start(cfg_json: *const c_char, cb: AnysendIrohCallback, user: *mut c_void
 
     let endpoint = rt.block_on(async {
         let secret = SecretKey::generate(&mut rand::rngs::OsRng);
-        let mut builder = Endpoint::builder(presets::Minimal)
-            .alpn(alpn.clone())
+        let mut builder = Endpoint::builder()
+            .alpns(vec![alpn.clone()])
             .secret_key(secret);
         if !cfg.relay_url.trim().is_empty() {
             let url = RelayUrl::from_str(cfg.relay_url.trim())
@@ -231,8 +230,7 @@ async fn handle_connection(inner: std::sync::Arc<Inner>, conn: iroh::endpoint::C
 
 async fn send_one(inner: &Inner, peer: &str, payload: String) -> Result<(), String> {
     let node_id = NodeId::from_str(peer).map_err(|e| format!("bad peer endpoint id: {e}"))?;
-    let addr = EndpointAddr::new(node_id);
-    let conn = tokio::time::timeout(CONNECT_TIMEOUT, inner.endpoint.connect(addr, &inner.alpn))
+    let conn = tokio::time::timeout(CONNECT_TIMEOUT, inner.endpoint.connect(node_id, &inner.alpn))
         .await
         .map_err(|_| "connect timeout".to_string())?
         .map_err(|e| format!("connect failed: {e}"))?;

@@ -4,84 +4,85 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_models.dart';
+import 'lan_network_utils.dart';
 
-/// 局域网自动发现 (UDP 53318) + 内嵌 HTTP 直传服务
-/// 同一局域网下消息与文件直接点对点传输，不经过 VPS
+/// LAN discovery (UDP 53318) and the embedded HTTP direct-transfer service.
+/// Outbound traffic is bound to a physical LAN IPv4 address so a VPN/TUN
+/// default route or system proxy cannot silently take over a local transfer.
 class LanService {
   static const int discoveryPort = 53318;
+  static const int _maxDirectInterfaces = 3;
+  static const Duration _probeTimeout = Duration(milliseconds: 450);
+
   RawDatagramSocket? _udpSocket;
+  final Map<String, RawDatagramSocket> _sendSockets = {};
   HttpServer? _httpServer;
   Timer? _beaconTimer;
   Timer? _pruneTimer;
+  bool _beaconInProgress = false;
 
   final Map<String, LanPeer> peers = {};
   int? _httpPort;
 
-  /// 诊断信息：最近一次信标的目标地址数（含定向广播），0 = 未发出
+  /// Diagnostic snapshot fields shown in Settings.
   int lastBeaconTargetCount = 0;
   DateTime? lastBeaconAt;
-  // 直连诊断计数（设置页展示，定位发现成功率问题）
   int beaconsSent = 0;
   int packetsReceived = 0;
   String lastPacketSource = '';
   int directOk = 0;
   int directFail = 0;
+  int beaconSendErrors = 0;
+  String lastBeaconError = '';
+  String lastBeaconInterfaces = '';
+  String lastDirectSource = '';
   String lastDirectError = '';
+  String lastStartError = '';
+  String lastIncomingError = '';
 
-  /// 设置页展示的诊断快照
-  Map<String, dynamic> diagnostics() => {
-        'beaconsSent': beaconsSent,
-        'lastBeaconTargets': lastBeaconTargetCount,
-        'packetsReceived': packetsReceived,
-        'lastPacketSource': lastPacketSource,
-        'peerCount': peers.values.where((v) => v.isFresh).length,
-        'directOk': directOk,
-        'directFail': directFail,
-        'lastDirectError': lastDirectError,
-      };
-
-  /// 由 IP + 子网掩码自算定向广播地址。
-  /// 安卓上 InterfaceAddress.broadcast 几乎恒为 null，
-  /// 不自算的话手机只能发 255.255.255.255，常被路由器/VPN 吞掉，
-  /// 电脑端收不到声标 → 发现成功率低。
-  String? _directedBroadcast(String ip, String netmask) {
-    int toInt(String s) {
-      final v = int.tryParse(s);
-      return (v == null || v < 0 || v > 255) ? -1 : v;
+  String _diagnosticDetailsForSettings() {
+    final details = <String>[];
+    if (lastDirectError.isNotEmpty) details.add('direct: $lastDirectError');
+    if (lastBeaconError.isNotEmpty) details.add('beacon: $lastBeaconError');
+    if (lastStartError.isNotEmpty) details.add('start: $lastStartError');
+    if (lastIncomingError.isNotEmpty) {
+      details.add('incoming: $lastIncomingError');
     }
-
-    final ipParts = ip.split('.');
-    final mParts = netmask.split('.');
-    if (ipParts.length != 4 || mParts.length != 4) return null;
-    var v = 0;
-    var m = 0;
-    for (var i = 0; i < 4; i++) {
-      final a = toInt(ipParts[i]);
-      final b = toInt(mParts[i]);
-      if (a < 0 || b < 0) return null;
-      v = (v << 8) | a;
-      m = (m << 8) | b;
+    if (lastBeaconInterfaces.isNotEmpty) {
+      details.add('interfaces: $lastBeaconInterfaces');
     }
-    // 掩码必须是从高位开始的连续 1；异常掩码按 /24 兜底
-    var prefix = 0;
-    for (var i = 31; i >= 0; i--) {
-      if ((m >> i) & 1 == 1) {
-        prefix++;
-      } else {
-        break;
-      }
+    if (lastDirectSource.isNotEmpty) {
+      details.add('direct path: $lastDirectSource');
     }
-    final inv = (~m) & 0xFFFFFFFF;
-    if (prefix == 0 || (inv & (inv + 1)) != 0) m = 0xFFFFFF00;
-    final host = (~m) & 0xFFFFFFFF;
-    final bc = (v & m) | host;
-    return '${(bc >> 24) & 255}.${(bc >> 16) & 255}.${(bc >> 8) & 255}.${bc & 255}';
+    return details.join('; ');
   }
+
+  Map<String, dynamic> diagnostics() => {
+    'beaconsSent': beaconsSent,
+    'lastBeaconTargets': lastBeaconTargetCount,
+    'packetsReceived': packetsReceived,
+    'lastPacketSource': lastPacketSource,
+    'peerCount': peers.values.where((v) => v.isFresh).length,
+    'directOk': directOk,
+    'directFail': directFail,
+    'lastDirectSource': lastDirectSource,
+    // The existing Settings diagnostic UI reads this field. Include LAN
+    // discovery/start/incoming errors too so failures remain visible without
+    // requiring a change to unrelated controller/UI code.
+    'lastDirectError': _diagnosticDetailsForSettings(),
+    'lastDirectFailure': lastDirectError,
+    'beaconSendErrors': beaconSendErrors,
+    'lastBeaconError': lastBeaconError,
+    'lastBeaconInterfaces': lastBeaconInterfaces,
+    'lastStartError': lastStartError,
+    'lastIncomingError': lastIncomingError,
+  };
 
   void Function(Map<String, dynamic> messageJson)? onDirectMessage;
   void Function(String fileName, String savedPath, Map<String, String> meta)?
@@ -91,41 +92,24 @@ class LanService {
   static const String _kKnownPeersKey = 'lan_known_peers_v1';
   final Map<String, String> _rememberedIps = {};
 
-  static bool _isVirtualInterface(String name) {
-    final lower = name.toLowerCase();
-    return lower.contains('vethernet') ||
-        lower.contains('wsl') ||
-        lower.contains('docker') ||
-        lower.contains('vmware') ||
-        lower.contains('virtualbox') ||
-        lower.contains('vbox') ||
-        lower.contains('hyper-v') ||
-        lower.contains('tailscale') ||
-        lower.contains('clash') ||
-        lower.contains('mihomo') ||
-        lower.startsWith('tun') ||
-        lower.startsWith('tap') ||
-        lower.startsWith('wg') ||
-        lower.startsWith('utun') ||
-        lower.startsWith('br-');
-  }
-
   Future<void> _loadRememberedPeers() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_kKnownPeersKey);
       if (raw == null || raw.isEmpty) return;
       final m = jsonDecode(raw) as Map<String, dynamic>;
-      _rememberedIps.clear();
-      m.forEach((k, v) {
-        if (v is String && v.isNotEmpty) _rememberedIps[k] = v;
-      });
-    } catch (_) {}
+      _rememberedIps
+        ..clear()
+        ..addAll(m.map((key, value) => MapEntry(key, value as String)));
+    } catch (_) {
+      // Stale/corrupt cache must not prevent discovery from starting.
+    }
   }
 
   Future<void> _rememberPeerIp(String deviceId, String ip) async {
-    if (deviceId.isEmpty || ip.isEmpty) return;
-    if (_rememberedIps[deviceId] == ip) return;
+    if (deviceId.isEmpty || ip.isEmpty || _rememberedIps[deviceId] == ip) {
+      return;
+    }
     _rememberedIps[deviceId] = ip;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -135,129 +119,223 @@ class LanService {
 
   Future<void> start(ClientSession session) async {
     await stop();
+    lastStartError = '';
+    lastBeaconError = '';
     await _loadRememberedPeers();
+
     try {
       _httpServer = await HttpServer.bind(InternetAddress.anyIPv4, 0);
       _httpPort = _httpServer!.port;
-      _httpServer!.listen((req) => _handleHttpRequest(req));
-    } catch (_) {
+      _httpServer!.listen(_handleHttpRequest);
+    } catch (e) {
+      lastStartError = 'HTTP LAN listener bind failed: $e';
       return;
     }
 
     try {
+      // Listen on all interfaces, but never use this wildcard-bound socket to
+      // send. Each outbound datagram uses a separate socket bound to the
+      // physical interface's local IPv4 address.
       _udpSocket = await RawDatagramSocket.bind(
         InternetAddress.anyIPv4,
         discoveryPort,
         reuseAddress: true,
         reusePort: false,
       );
-      _udpSocket!.broadcastEnabled = true;
       _udpSocket!.listen((event) {
-        if (event == RawSocketEvent.read) {
-          final dg = _udpSocket?.receive();
-          if (dg == null) return;
-          _handleUdpPacket(dg, session);
-        }
+        if (event != RawSocketEvent.read) return;
+        final dg = _udpSocket?.receive();
+        if (dg != null) _handleUdpPacket(dg, session);
       });
-
-      _sendBeacon(session);
+      unawaited(_sendBeacon(session));
       _beaconTimer = Timer.periodic(
         const Duration(seconds: 3),
-        (_) => _sendBeacon(session),
+        (_) => unawaited(_sendBeacon(session)),
       );
       _pruneTimer = Timer.periodic(const Duration(seconds: 5), (_) {
         final before = peers.length;
-        peers.removeWhere((_, v) => !v.isFresh);
-        if (peers.length != before) {
-          onPeersChanged?.call();
-        }
+        peers.removeWhere((_, peer) => !peer.isFresh);
+        if (peers.length != before) onPeersChanged?.call();
       });
-    } catch (_) {
-      // 某些受限网络环境无法绑定广播端口时静默降级至 Hub 通道
+    } catch (e) {
+      lastStartError = 'UDP discovery listener bind failed: $e';
+      lastBeaconError = lastStartError;
+      // HTTP direct listener remains available; discovery falls back to Hub.
     }
+  }
+
+  Future<List<_LanInterfaceAddress>> _eligibleInterfaceAddresses() async {
+    final interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+      includeLoopback: false,
+      includeLinkLocal: false,
+    );
+    final result = <_LanInterfaceAddress>[];
+    for (final interface in interfaces) {
+      if (LanNetworkUtils.isVirtualInterfaceName(interface.name)) continue;
+      for (final address in interface.addresses) {
+        final ip = address.address;
+        if (!LanNetworkUtils.isUsableIpv4Address(ip)) continue;
+        result.add(
+          _LanInterfaceAddress(
+            interfaceName: interface.name,
+            interfaceIndex: interface.index,
+            ip: ip,
+            prefixLength: address.prefixLength,
+            broadcast: address.broadcast?.address,
+          ),
+        );
+      }
+    }
+    result.sort((a, b) {
+      final byPriority = a.priority.compareTo(b.priority);
+      if (byPriority != 0) return byPriority;
+      final byName = a.interfaceName.toLowerCase().compareTo(
+        b.interfaceName.toLowerCase(),
+      );
+      if (byName != 0) return byName;
+      return a.interfaceIndex.compareTo(b.interfaceIndex);
+    });
+    return result;
+  }
+
+  Future<List<String>> _refreshSendSockets(
+    List<_LanInterfaceAddress> interfaces,
+  ) async {
+    final failures = <String>[];
+    final activeIps = interfaces.map((interface) => interface.ip).toSet();
+    for (final ip in _sendSockets.keys.toList()) {
+      if (activeIps.contains(ip)) continue;
+      _sendSockets.remove(ip)?.close();
+    }
+    for (final interface in interfaces) {
+      if (_sendSockets.containsKey(interface.ip)) continue;
+      try {
+        final socket = await RawDatagramSocket.bind(
+          InternetAddress(interface.ip),
+          0,
+          reuseAddress: false,
+        );
+        socket.broadcastEnabled = true;
+        _sendSockets[interface.ip] = socket;
+      } catch (e) {
+        beaconSendErrors++;
+        failures.add(
+          'bind ${interface.interfaceName}/${interface.ip} for UDP send failed: $e',
+        );
+      }
+    }
+    return failures;
   }
 
   Future<void> _sendBeacon(ClientSession session) async {
-    if (_udpSocket == null || _httpPort == null) return;
-    final payload = jsonEncode({
-      'magic': 'anysend-lan-v1',
-      'device_id': session.deviceId,
-      'user_id': session.userId,
-      'device_name': session.deviceName,
-      'http_port': _httpPort,
-      'public_key': session.publicKey,
-    });
-    final data = utf8.encode(payload);
-
-    // 1. 过滤虚拟网卡（WSL/Docker/VPN tun），只对真实物理网卡发定向广播
-    // 2. 叠加已记住的对端历史内网 IP 做单播探测，绕过路由器 AP 隔离/广播抑制
-    final targets = <String>{'255.255.255.255', ..._rememberedIps.values};
+    if (_udpSocket == null || _httpPort == null || _beaconInProgress) return;
+    _beaconInProgress = true;
     try {
-      final ifs = await NetworkInterface.list(
-        type: InternetAddressType.IPv4,
-        includeLoopback: false,
-      );
-      for (final itf in ifs) {
-        if (_isVirtualInterface(itf.name)) continue;
-        for (final a in itf.addresses) {
-          final ip = a.address;
-          final p = a.prefixLength;
-          final inv = p <= 0 || p > 32 ? 24 : p; // 异常前缀按 /24 兜底
-          final m = inv >= 32
-              ? 0xFFFFFFFF
-              : (0xFFFFFFFF << (32 - inv)) & 0xFFFFFFFF;
-          final mask = [
-            (m >> 24) & 0xFF,
-            (m >> 16) & 0xFF,
-            (m >> 8) & 0xFF,
-            m & 0xFF,
-          ].join('.');
-          final bc = a.broadcast?.address ?? _directedBroadcast(ip, mask);
-          if (bc != null && bc.isNotEmpty && bc != '255.255.255.255') {
-            targets.add(bc);
+      final interfaces = await _eligibleInterfaceAddresses();
+      final failures = await _refreshSendSockets(interfaces);
+      lastBeaconInterfaces = interfaces
+          .where((interface) => _sendSockets.containsKey(interface.ip))
+          .map((interface) => '${interface.interfaceName}/${interface.ip}')
+          .join(', ');
+
+      final payload = jsonEncode({
+        'magic': 'anysend-lan-v1',
+        'device_id': session.deviceId,
+        'user_id': session.userId,
+        'device_name': session.deviceName,
+        'http_port': _httpPort,
+        'public_key': session.publicKey,
+      });
+      final data = utf8.encode(payload);
+      var sent = 0;
+
+      for (final interface in interfaces) {
+        final socket = _sendSockets[interface.ip];
+        if (socket == null) continue;
+        final targets = <String>{'255.255.255.255'};
+        final directed =
+            interface.broadcast ??
+            LanNetworkUtils.directedBroadcast(
+              interface.ip,
+              interface.prefixLength,
+            );
+        if (directed != null && directed != '255.255.255.255') {
+          targets.add(directed);
+        }
+        for (final rememberedIp in _rememberedIps.values) {
+          if (LanNetworkUtils.isInSameSubnet(
+            interface.ip,
+            interface.prefixLength,
+            rememberedIp,
+          )) {
+            targets.add(rememberedIp);
+          }
+        }
+
+        for (final target in targets) {
+          if (target == interface.ip) continue;
+          try {
+            if (socket.send(data, InternetAddress(target), discoveryPort) > 0) {
+              sent++;
+            }
+          } catch (e) {
+            beaconSendErrors++;
+            failures.add(
+              '${interface.interfaceName}/${interface.ip}->$target: $e',
+            );
           }
         }
       }
-    } catch (_) {}
 
-    var sent = 0;
-    for (final t in targets) {
-      try {
-        final n = _udpSocket!.send(data, InternetAddress(t), discoveryPort);
-        if (n > 0) sent++;
-      } catch (_) {}
+      lastBeaconTargetCount = sent;
+      lastBeaconAt = DateTime.now();
+      beaconsSent++;
+      if (interfaces.isEmpty) {
+        lastBeaconError = 'no eligible physical IPv4 LAN interface found';
+      } else if (sent == 0) {
+        lastBeaconError = failures.isNotEmpty
+            ? failures.last
+            : 'no UDP beacon could be sent; interfaces: $lastBeaconInterfaces';
+      } else {
+        lastBeaconError = failures.isEmpty
+            ? ''
+            : '${failures.length} send error(s), last: ${failures.last}';
+      }
+    } catch (e) {
+      beaconSendErrors++;
+      lastBeaconError = 'LAN interface enumeration/beacon failed: $e';
+    } finally {
+      _beaconInProgress = false;
     }
-    lastBeaconTargetCount = sent;
-    lastBeaconAt = DateTime.now();
-    beaconsSent++;
   }
 
-  void _handleUdpPacket(Datagram dg, ClientSession session) {
+  void _handleUdpPacket(Datagram datagram, ClientSession session) {
     try {
-      final raw = utf8.decode(dg.data);
-      final j = jsonDecode(raw) as Map<String, dynamic>;
-      if (j['magic'] != 'anysend-lan-v1') return;
+      final raw = utf8.decode(datagram.data);
+      final json = jsonDecode(raw) as Map<String, dynamic>;
+      if (json['magic'] != 'anysend-lan-v1') return;
       packetsReceived++;
-      lastPacketSource = dg.address.address;
-      final deviceId = j['device_id'] as String?;
+      lastPacketSource = datagram.address.address;
+      final deviceId = json['device_id'] as String?;
       if (deviceId == null || deviceId == session.deviceId) return;
 
       final peer = LanPeer(
         deviceId: deviceId,
-        userId: j['user_id'] as String? ?? '',
-        deviceName: j['device_name'] as String? ?? 'Unknown',
-        ip: dg.address.address,
-        httpPort: (j['http_port'] as num?)?.toInt() ?? 0,
-        publicKey: j['public_key'] as String? ?? '',
+        userId: json['user_id'] as String? ?? '',
+        deviceName: json['device_name'] as String? ?? 'Unknown',
+        ip: datagram.address.address,
+        httpPort: (json['http_port'] as num?)?.toInt() ?? 0,
+        publicKey: json['public_key'] as String? ?? '',
         lastSeen: DateTime.now(),
       );
       final existed = peers.containsKey(deviceId);
       peers[deviceId] = peer;
       unawaited(_rememberPeerIp(deviceId, peer.ip));
-      if (!existed) {
-        onPeersChanged?.call();
-      }
-    } catch (_) {}
+      if (!existed) onPeersChanged?.call();
+    } catch (_) {
+      // Ignore non-AnySend packets on the shared discovery port.
+    }
   }
 
   LanPeer? findFreshPeerByDeviceId(String deviceId) {
@@ -266,30 +344,131 @@ class LanService {
     return peer;
   }
 
+  Future<List<_LanInterfaceAddress>> _candidateInterfacesForPeer(
+    String peerIp,
+  ) async {
+    final peer = InternetAddress.tryParse(peerIp);
+    if (peer == null || peer.type != InternetAddressType.IPv4) return const [];
+    final interfaces = await _eligibleInterfaceAddresses();
+    return interfaces
+        .where(
+          (interface) => LanNetworkUtils.isInSameSubnet(
+            interface.ip,
+            interface.prefixLength,
+            peerIp,
+          ),
+        )
+        .take(_maxDirectInterfaces)
+        .toList();
+  }
+
+  Future<_LanInterfaceAddress?> _probeDirectRoute(LanPeer peer) async {
+    late final List<_LanInterfaceAddress> candidates;
+    try {
+      candidates = await _candidateInterfacesForPeer(peer.ip);
+    } catch (e) {
+      lastDirectSource = '';
+      lastDirectError = 'physical LAN interface lookup failed: $e';
+      return null;
+    }
+    if (candidates.isEmpty) {
+      lastDirectSource = '';
+      lastDirectError =
+          'no physical LAN interface shares a subnet with ${peer.ip}';
+      return null;
+    }
+
+    for (final candidate in candidates) {
+      Socket? socket;
+      try {
+        socket = await Socket.connect(
+          peer.ip,
+          peer.httpPort,
+          sourceAddress: InternetAddress(candidate.ip),
+          timeout: _probeTimeout,
+        );
+        socket.destroy();
+        lastDirectSource =
+            '${candidate.interfaceName}/${candidate.ip} -> ${peer.ip}:${peer.httpPort}';
+        return candidate;
+      } catch (e) {
+        socket?.destroy();
+        lastDirectSource =
+            '${candidate.interfaceName}/${candidate.ip} -> ${peer.ip}:${peer.httpPort}';
+        lastDirectError = 'TCP probe failed: $e';
+      }
+    }
+    return null;
+  }
+
+  Future<http.Response?> _postDirect(
+    LanPeer peer, {
+    required String path,
+    Map<String, String>? queryParameters,
+    required Map<String, String> headers,
+    required Object body,
+    required Duration timeout,
+  }) async {
+    final source = await _probeDirectRoute(peer);
+    if (source == null) return null;
+
+    final ioClient = HttpClient();
+    ioClient.findProxy = (_) => 'DIRECT';
+    ioClient.connectionTimeout = _probeTimeout;
+    ioClient.connectionFactory = (uri, proxyHost, proxyPort) {
+      if (proxyHost != null || proxyPort != null) {
+        throw HttpException('LAN direct request unexpectedly selected proxy');
+      }
+      return Socket.startConnect(
+        uri.host,
+        uri.port,
+        sourceAddress: InternetAddress(source.ip),
+      );
+    };
+    final client = IOClient(ioClient);
+    final uri = Uri(
+      scheme: 'http',
+      host: peer.ip,
+      port: peer.httpPort,
+      path: path,
+      queryParameters: queryParameters,
+    );
+    try {
+      return await client
+          .post(uri, headers: headers, body: body)
+          .timeout(timeout);
+    } catch (e) {
+      lastDirectError =
+          'HTTP direct request via ${source.interfaceName}/${source.ip} '
+          'to ${peer.ip}:${peer.httpPort} failed: $e';
+      return null;
+    } finally {
+      client.close();
+    }
+  }
+
   Future<bool> sendDirectMessage(
     LanPeer peer,
     Map<String, dynamic> payload,
   ) async {
-    try {
-      final resp = await http
-          .post(
-            Uri.parse('http://${peer.ip}:${peer.httpPort}/lan/message'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(payload),
-          )
-          .timeout(const Duration(milliseconds: 1600));
-      if (resp.statusCode == 200) {
-        directOk++;
-        return true;
-      }
-      directFail++;
-      lastDirectError = 'HTTP ${resp.statusCode}';
-      return false;
-    } catch (e) {
-      directFail++;
-      lastDirectError = e.toString();
-      return false;
+    final response = await _postDirect(
+      peer,
+      path: '/lan/message',
+      headers: const {'Content-Type': 'application/json'},
+      body: jsonEncode(payload),
+      timeout: const Duration(milliseconds: 1600),
+    );
+    if (response?.statusCode == HttpStatus.ok) {
+      directOk++;
+      lastDirectError = '';
+      return true;
     }
+    directFail++;
+    if (response != null) {
+      lastDirectError =
+          'HTTP ${response.statusCode} from ${peer.ip}:${peer.httpPort}';
+    }
+    return false;
   }
 
   Future<bool> sendDirectFile(
@@ -298,77 +477,70 @@ class LanService {
     required Uint8List bytes,
     required Map<String, String> metaHeaders,
   }) async {
-    try {
-      final resp = await http
-          .post(
-            Uri.parse(
-              'http://${peer.ip}:${peer.httpPort}/lan/file?name=${Uri.encodeQueryComponent(fileName)}',
-            ),
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              ...metaHeaders,
-            },
-            body: bytes,
-          )
-          .timeout(const Duration(minutes: 5));
-      if (resp.statusCode == 200) {
-        directOk++;
-        return true;
-      }
-      directFail++;
-      lastDirectError = 'HTTP ${resp.statusCode}';
-      return false;
-    } catch (e) {
-      directFail++;
-      lastDirectError = e.toString();
-      return false;
+    final response = await _postDirect(
+      peer,
+      path: '/lan/file',
+      queryParameters: {'name': fileName},
+      headers: {'Content-Type': 'application/octet-stream', ...metaHeaders},
+      body: bytes,
+      timeout: const Duration(minutes: 5),
+    );
+    if (response?.statusCode == HttpStatus.ok) {
+      directOk++;
+      lastDirectError = '';
+      return true;
     }
+    directFail++;
+    if (response != null) {
+      lastDirectError =
+          'HTTP ${response.statusCode} from ${peer.ip}:${peer.httpPort}';
+    }
+    return false;
   }
 
-  Future<void> _handleHttpRequest(HttpRequest req) async {
+  Future<void> _handleHttpRequest(HttpRequest request) async {
     try {
-      if (req.method == 'POST' && req.uri.path == '/lan/message') {
-        final body = await utf8.decoder.bind(req).join();
+      if (request.method == 'POST' && request.uri.path == '/lan/message') {
+        final body = await utf8.decoder.bind(request).join();
         final data = jsonDecode(body) as Map<String, dynamic>;
         onDirectMessage?.call(data);
-        req.response.statusCode = HttpStatus.ok;
-        req.response.write('{"ok":true}');
-      } else if (req.method == 'POST' && req.uri.path == '/lan/file') {
+        request.response.statusCode = HttpStatus.ok;
+        request.response.write('{"ok":true}');
+      } else if (request.method == 'POST' && request.uri.path == '/lan/file') {
         final fileName =
-            req.uri.queryParameters['name'] ??
+            request.uri.queryParameters['name'] ??
             'file_${DateTime.now().millisecondsSinceEpoch}';
         final safeName = p.basename(fileName);
         final dir = await getApplicationDocumentsDirectory();
         final saveDir = Directory(p.join(dir.path, 'Anysend'));
-        if (!saveDir.existsSync()) {
-          saveDir.createSync(recursive: true);
-        }
+        if (!saveDir.existsSync()) saveDir.createSync(recursive: true);
         final savePath = p.join(
           saveDir.path,
           '${DateTime.now().millisecondsSinceEpoch}_$safeName',
         );
         final sink = File(savePath).openWrite();
-        await sink.addStream(req);
+        await sink.addStream(request);
         await sink.flush();
         await sink.close();
         final meta = <String, String>{};
-        req.headers.forEach((name, values) {
+        request.headers.forEach((name, values) {
           if (name.startsWith('x-anysend-') && values.isNotEmpty) {
             meta[name] = Uri.decodeComponent(values.first);
           }
         });
         onDirectFileReceived?.call(safeName, savePath, meta);
-        req.response.statusCode = HttpStatus.ok;
-        req.response.write('{"ok":true}');
-        await req.response.close();
+        request.response.statusCode = HttpStatus.ok;
+        request.response.write('{"ok":true}');
+        await request.response.close();
         return;
       } else {
-        req.response.statusCode = HttpStatus.notFound;
+        request.response.statusCode = HttpStatus.notFound;
       }
-    } catch (_) {
-      req.response.statusCode = HttpStatus.internalServerError;
+    } catch (e) {
+      lastIncomingError = 'incoming LAN HTTP request failed: $e';
+      request.response.statusCode = HttpStatus.internalServerError;
     }
-    await req.response.close();
+    await request.response.close();
   }
 
   Future<void> stop() async {
@@ -378,8 +550,40 @@ class LanService {
     _pruneTimer = null;
     _udpSocket?.close();
     _udpSocket = null;
+    for (final socket in _sendSockets.values) {
+      socket.close();
+    }
+    _sendSockets.clear();
     await _httpServer?.close(force: true);
     _httpServer = null;
+    _httpPort = null;
     peers.clear();
+  }
+}
+
+class _LanInterfaceAddress {
+  final String interfaceName;
+  final int interfaceIndex;
+  final String ip;
+  final int prefixLength;
+  final String? broadcast;
+
+  const _LanInterfaceAddress({
+    required this.interfaceName,
+    required this.interfaceIndex,
+    required this.ip,
+    required this.prefixLength,
+    required this.broadcast,
+  });
+
+  int get priority {
+    final lower = interfaceName.toLowerCase();
+    if (lower.contains('ethernet') ||
+        lower.contains('wi-fi') ||
+        lower.contains('wifi') ||
+        lower.contains('wlan')) {
+      return 0;
+    }
+    return 1;
   }
 }
