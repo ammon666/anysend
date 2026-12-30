@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
@@ -111,9 +110,9 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _pickAndSendFile() async {
-    final result = await FilePicker.pickFiles(allowMultiple: true);
-    if (result == null || result.files.isEmpty) return;
-    final paths = result.files
+    final files = await FilePicker.pickFiles();
+    if (files.isEmpty) return;
+    final paths = files
         .map((f) => f.path)
         .whereType<String>()
         .where((s) => s.isNotEmpty)
@@ -157,7 +156,7 @@ class _ChatScreenState extends State<ChatScreen> {
       final cleaned = rawText.replaceAll('"', '');
       if (!cleaned.contains('\n') && File(cleaned).existsSync()) {
         await _sendFiles([cleaned]);
-        if (mounted) showToast(context, '已粘贴发送文件');
+        if (mounted) showAnysendToast(context, '已粘贴发送文件');
         return true;
       }
     }
@@ -197,7 +196,7 @@ if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
       }
       if (files.isNotEmpty) {
         await _sendFiles(files);
-        if (mounted) showToast(context, '已粘贴发送 ${files.length} 个项目');
+        if (mounted) showAnysendToast(context, '已粘贴发送 ${files.length} 个项目');
         return true;
       }
     } catch (_) {}
