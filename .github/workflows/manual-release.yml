@@ -170,7 +170,6 @@ jobs:
         env:
           VERSION: ${{ steps.target.outputs.version }}
           BUILD: ${{ steps.target.outputs.build }}
-          ANDROID_HOME: ${{ env.ANDROID_HOME }}
         shell: bash
         run: |
           set -euo pipefail
