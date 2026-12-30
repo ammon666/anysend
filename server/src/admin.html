@@ -18,9 +18,9 @@
   h2 { font-size: 15px; margin: 0 0 12px; }
   p.sub { color: #667; font-size: 12.5px; margin: 0; }
   .card > p.sub { margin-bottom: 12px; }
-  input[type=text], input[type=password], input[type=number], input:not([type]) { padding: 9px 11px; border: 1px solid #ccd2dd; border-radius: 10px; font-size: 14px; outline: none; width: 100%; }
+  input[type=text], input[type=password], input[type=number], input:not([type]), select { padding: 9px 11px; border: 1px solid #ccd2dd; border-radius: 10px; font-size: 14px; outline: none; width: 100%; background: transparent; color: inherit; }
   input[type=checkbox] { width: 16px; height: 16px; flex: none; accent-color: #4f7cff; }
-  input:focus { border-color: #4f7cff; }
+  input:focus, select:focus { border-color: #4f7cff; }
   button { padding: 8px 13px; border: 0; border-radius: 9px; background: #4f7cff; color: #fff; font-size: 13.5px; cursor: pointer; white-space: nowrap; }
   button.ghost { background: transparent; color: #4f7cff; border: 1px solid #4f7cff; }
   button.danger { background: #e5484d; }
@@ -33,7 +33,7 @@
   .stat .num { font-size: 20px; font-weight: 700; }
   .stat .lbl { font-size: 12px; color: #778; margin-top: 2px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .row > input { flex: 1; min-width: 130px; }
+  .row > input, .row > select { flex: 1; min-width: 130px; }
   .err { color: #d64545; font-size: 13px; min-height: 16px; margin-top: 6px; }
   .switch { position: relative; width: 44px; height: 24px; background: #ccd; border-radius: 12px; cursor: pointer; transition: background .2s; flex: none; }
   .switch.on { background: #2e9e5b; }
@@ -50,18 +50,27 @@
   .urow .main { flex: 1; min-width: 0; }
   .urow .ops { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
   .urow .meta { color: #778; font-size: 12px; margin-top: 4px; }
-  .badge { font-size: 11px; padding: 1px 7px; border-radius: 20px; margin-left: 4px; vertical-align: 1px; }
+  .badge { font-size: 11px; padding: 1px 7px; border-radius: 20px; margin-left: 4px; vertical-align: 1px; display: inline-block; }
   .badge.warn { background: rgba(229,72,77,.13); color: #e5484d; }
   .badge.info { background: rgba(79,124,255,.13); color: #4f7cff; }
+  .badge.ok { background: rgba(46,158,91,.13); color: #2e9e5b; }
   .backrow { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
-  details.item { border: 1px solid #dfe3ec; border-radius: 10px; padding: 11px 12px; margin-bottom: 8px; font-size: 14px; }
+  details.item { border: 1px solid #dfe3ec; border-radius: 10px; padding: 11px 12px; margin-bottom: 8px; font-size: 14px; display: flex; gap: 10px; align-items: flex-start; }
   @media (prefers-color-scheme: dark) { details.item { border-color: #33384a; } }
-  details.item summary { cursor: pointer; list-style: none; }
-  details.item summary::-webkit-details-marker { display: none; }
-  details.item summary::before { content: '▸ '; color: #99a; }
-  details.item[open] summary::before { content: '▾ '; }
+  details.item > summary { cursor: pointer; list-style: none; }
+  details.item > summary::-webkit-details-marker { display: none; }
+  details.item > summary::before { content: '▸ '; color: #99a; }
+  details.item[open] > summary::before { content: '▾ '; }
   .item .meta { color: #778; font-size: 12px; margin-top: 4px; }
   .chk { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #556; cursor: pointer; }
+  @media (prefers-color-scheme: dark) { .chk { color: #aab; } }
+  .bar-bg { height: 10px; background: rgba(127,127,127,.18); border-radius: 6px; overflow: hidden; margin: 8px 0; }
+  .bar-fill { height: 100%; background: #4f7cff; border-radius: 6px; transition: width .2s; }
+  .kv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .kv { border: 1px solid #dfe3ec; border-radius: 10px; padding: 10px 12px; }
+  @media (prefers-color-scheme: dark) { .kv { border-color: #33384a; } }
+  .kv .k { font-size: 12px; color: #778; }
+  .kv .v { font-size: 16px; font-weight: 700; margin-top: 3px; }
   .toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(20px); background: #1f232c; color: #fff; padding: 10px 18px; border-radius: 10px; font-size: 13.5px; opacity: 0; pointer-events: none; transition: .2s; max-width: 88vw; z-index: 50; }
   .toast.show { opacity: .95; transform: translateX(-50%) translateY(0); }
   @media (max-width: 620px) { .urow { flex-wrap: wrap; } .urow .ops { width: 100%; justify-content: flex-start; } }
@@ -73,7 +82,7 @@
     <div class="head-row">
       <div>
         <h1>Anysend 管理后台</h1>
-        <p class="sub" id="crumb">按左侧统计格子进入各管理模块</p>
+        <p class="sub" id="crumb">总览</p>
       </div>
       <button class="ghost" id="logout-btn">退出登录</button>
     </div>
@@ -114,7 +123,7 @@
         <button class="small danger" onclick="bulkUsers('delete','删除')">批量删除</button>
         <span class="sub" id="sel-count"></span>
       </div>
-      <p class="sub">重置密码后新密码为 <code>123456</code>，该用户下次登录必须先修改密码才能进入个人中心。</p>
+      <p class="sub">重置密码后生成随机临时密码，可通过「临时密码」查看和复制；该用户下次登录必须先修改密码。</p>
       <div class="err" id="users-err"></div>
       <div id="user-list" style="margin-top:10px"></div>
     </div>
@@ -125,20 +134,86 @@
     <div class="card">
       <div class="backrow"><button class="ghost small" onclick="go('overview')">← 返回总览</button><h2 style="margin:0">设备管理</h2></div>
       <div class="row" style="margin-bottom:10px">
-        <label class="chk"><input type="checkbox" id="dev-sel-all" onchange="toggleAllDev(this.checked)"> 全选</label>
-        <button class="small danger" onclick="bulkDevDelete()">批量删除设备</button>
+        <label class="chk"><input type="checkbox" id="dev-sel-all" onchange="toggleAllChk('.devchk','dev-sel-all','dev-sel-count','台',this.checked)"> 全选</label>
+        <button class="small" onclick="bulkDevices('disable','停用')">批量停用</button>
+        <button class="small ghost" onclick="bulkDevices('enable','启用')">批量启用</button>
+        <button class="small danger" onclick="bulkDevices('delete','删除')">批量删除</button>
         <span class="sub" id="dev-sel-count"></span>
       </div>
       <div id="device-list"></div>
     </div>
   </div>
 
-  <!-- 消息 -->
+  <!-- 群组 -->
+  <div id="view-groups" style="display:none">
+    <div class="card">
+      <div class="backrow"><button class="ghost small" onclick="go('overview')">← 返回总览</button><h2 style="margin:0">群组管理</h2></div>
+      <div class="row" style="margin-bottom:10px">
+        <label class="chk"><input type="checkbox" id="grp-sel-all" onchange="toggleAllChk('.grpchk','grp-sel-all','grp-sel-count','个',this.checked)"> 全选</label>
+        <button class="small danger" onclick="bulkGroupsDelete()">批量解散群组</button>
+        <span class="sub" id="grp-sel-count"></span>
+      </div>
+      <div id="group-list"></div>
+    </div>
+  </div>
+
+  <!-- 离线消息 -->
   <div id="view-messages" style="display:none">
     <div class="card">
       <div class="backrow"><button class="ghost small" onclick="go('overview')">← 返回总览</button><h2 style="margin:0">离线消息</h2></div>
-      <p class="sub">最多显示最近 200 条待投递消息。</p>
+      <div class="row" style="margin-bottom:10px">
+        <label class="chk"><input type="checkbox" id="msg-sel-all" onchange="toggleAllChk('.msgchk','msg-sel-all','msg-sel-count','条',this.checked)"> 全选</label>
+        <button class="small danger" onclick="bulkMsg('delete')">批量删除</button>
+        <button class="small ghost" onclick="bulkMsg('purge_expired')">清理已过期</button>
+        <button class="small danger" onclick="bulkMsg('purge_all')">清空全部</button>
+        <span class="sub" id="msg-sel-count"></span>
+      </div>
+      <p class="sub" style="margin-bottom:10px">最多显示最近 200 条待投递消息。</p>
       <div id="msg-list"></div>
+    </div>
+  </div>
+
+  <!-- 离线文件 -->
+  <div id="view-blobs" style="display:none">
+    <div class="card">
+      <div class="backrow"><button class="ghost small" onclick="go('overview')">← 返回总览</button><h2 style="margin:0">离线文件</h2></div>
+      <div class="row" style="margin-bottom:10px">
+        <label class="chk"><input type="checkbox" id="blob-sel-all" onchange="toggleAllChk('.blobchk','blob-sel-all','blob-sel-count','个',this.checked)"> 全选</label>
+        <button class="small danger" onclick="bulkBlobs('delete')">批量删除</button>
+        <button class="small ghost" onclick="bulkBlobs('purge_expired')">清理已过期</button>
+        <button class="small ghost" onclick="bulkBlobs('purge_incomplete')">清理未传完</button>
+        <span class="sub" id="blob-sel-count"></span>
+      </div>
+      <p class="sub" style="margin-bottom:10px">最多显示最近 300 个离线文件记录，删除会同时清理磁盘文件。</p>
+      <div id="blob-list"></div>
+    </div>
+  </div>
+
+  <!-- 存储与数据占用 -->
+  <div id="view-storage" style="display:none">
+    <div class="card">
+      <div class="backrow"><button class="ghost small" onclick="go('overview')">← 返回总览</button><h2 style="margin:0">存储与数据占用</h2></div>
+      <div id="storage-summary"></div>
+      <div style="margin-top:12px;padding-top:12px;border-top:1px solid #dfe3ec">
+        <h2 style="margin-bottom:8px">批量数据清理</h2>
+        <div class="row" style="margin-bottom:10px">
+          <label class="chk"><input type="checkbox" class="st-target" value="expired_blobs"> 过期离线文件</label>
+          <label class="chk"><input type="checkbox" class="st-target" value="expired_messages"> 过期离线消息</label>
+          <label class="chk"><input type="checkbox" class="st-target" value="orphan_blobs"> 磁盘孤儿文件</label>
+          <label class="chk"><input type="checkbox" class="st-target" value="all_blobs"> 全部离线文件</label>
+          <label class="chk"><input type="checkbox" class="st-target" value="all_messages"> 全部离线消息</label>
+        </div>
+        <button class="small danger" onclick="runStorageTargetCleanup()">执行所选清理</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>按用户统计与批量清理</h2>
+      <div class="row" style="margin-bottom:10px">
+        <label class="chk"><input type="checkbox" id="st-user-all" onchange="toggleAllChk('.stuchk','st-user-all','st-user-count','人',this.checked)"> 全选</label>
+        <button class="small danger" onclick="runStorageUserCleanup()">批量清理选中用户的离线数据</button>
+        <span class="sub" id="st-user-count"></span>
+      </div>
+      <div id="storage-users"></div>
     </div>
   </div>
 
@@ -153,8 +228,39 @@
       </div>
       <div id="invite-new"></div>
       <div class="err" id="invite-err"></div>
-      <p class="sub" style="margin-top:10px">点击邀请码展开详情（备注、生成/过期时间、剩余次数、注册链接），可随时作废。</p>
+      <div class="row" style="margin:12px 0 8px">
+        <label class="chk"><input type="checkbox" id="inv-sel-all" onchange="toggleAllChk('.invchk','inv-sel-all','inv-sel-count','个',this.checked)"> 全选</label>
+        <button class="small danger" onclick="bulkInvites('delete')">批量作废</button>
+        <button class="small ghost" onclick="bulkInvites('purge_inactive')">清理已失效</button>
+        <span class="sub" id="inv-sel-count"></span>
+      </div>
       <div id="invite-list"></div>
+    </div>
+  </div>
+
+  <!-- Webhook -->
+  <div id="view-webhooks" style="display:none">
+    <div class="card">
+      <div class="backrow"><button class="ghost small" onclick="go('overview')">← 返回总览</button><h2 style="margin:0">Webhook 管理</h2></div>
+      <div class="row" style="margin-bottom:8px">
+        <input id="wh-name" placeholder="名称（如：监控告警）">
+        <select id="wh-type" onchange="onWhTypeChange()" style="max-width:150px">
+          <option value="broadcast">全员广播</option>
+          <option value="user">指定用户</option>
+          <option value="group">指定群组</option>
+        </select>
+        <input id="wh-target" placeholder="目标 user_id / group_id" style="display:none">
+        <button onclick="createWebhook()">创建</button>
+      </div>
+      <div class="err" id="wh-err"></div>
+      <div class="row" style="margin:10px 0">
+        <label class="chk"><input type="checkbox" id="wh-sel-all" onchange="toggleAllChk('.whchk','wh-sel-all','wh-sel-count','个',this.checked)"> 全选</label>
+        <button class="small" onclick="bulkWebhooks('enable','启用')">批量启用</button>
+        <button class="small ghost" onclick="bulkWebhooks('disable','停用')">批量停用</button>
+        <button class="small danger" onclick="bulkWebhooks('delete','删除')">批量删除</button>
+        <span class="sub" id="wh-sel-count"></span>
+      </div>
+      <div id="webhook-list"></div>
     </div>
   </div>
 </div>
@@ -163,9 +269,15 @@
 const $ = (id) => document.getElementById(id);
 function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
 function escAttr(s) { return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+function fmtBytes(b) {
+  b = Number(b || 0);
+  if (b < 1024) return b + ' B';
+  if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+  if (b < 1073741824) return (b / 1048576).toFixed(2) + ' MB';
+  return (b / 1073741824).toFixed(2) + ' GB';
+}
 
-// A2（审查报告）：所有含用户可控数据的按钮一律 data-* 传参 + 全局事件委托，
-// 禁止把用户名/设备名/ID 内插进 onclick 字符串（存储型 XSS，可打到管理页）
+// 全局事件委托（避免存储型 XSS）
 document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-act]');
   if (!el) return;
@@ -173,11 +285,17 @@ document.addEventListener('click', (ev) => {
   if (a.act === 'user') oneUser(a.uid, a.param, a.label, a.name);
   else if (a.act === 'toggleDev') toggleDev(a.id, a.enable === '1');
   else if (a.act === 'delDev') delDev(a.id, a.name);
+  else if (a.act === 'renameGroup') renameGroup(a.id, a.name);
+  else if (a.act === 'editGroupMembers') editGroupMembers(a.id);
+  else if (a.act === 'delGroup') delGroup(a.id, a.name);
   else if (a.act === 'delMsg') delMsg(a.id);
+  else if (a.act === 'delBlob') delBlob(a.id);
   else if (a.act === 'copyInviteCode') copyInviteCode(el);
   else if (a.act === 'copyRegLink') copyRegLink(el);
   else if (a.act === 'delInvite') delInvite(a.code);
   else if (a.act === 'copyInvite') copyInvite(el, a.mode);
+  else if (a.act === 'toggleWh') toggleWebhook(a.id, a.enable === '1');
+  else if (a.act === 'delWh') delWebhook(a.id, a.name);
   else if (a.act === 'showpw') showTempPassword(a.uid);
   else if (a.act === 'copyVal') { if (copyText(a.val)) toast('已复制'); else alert('复制失败，请手动选择复制'); }
   else if (a.act === 'closeTmp') { const m = document.getElementById('tmp-pw-mask'); if (m) m.remove(); }
@@ -202,33 +320,77 @@ function copyText(text) {
   let ok = false; try { ok = document.execCommand('copy'); } catch (_) {}
   document.body.removeChild(ta); return ok;
 }
-function flashBtn(btn, text) {
-  if (!btn) return;
-  const old = btn.textContent; btn.textContent = text; btn.disabled = true;
-  setTimeout(() => { btn.textContent = old; btn.disabled = false; }, 1500);
-}
 
-const VIEWS = ['overview', 'users', 'devices', 'messages', 'invites'];
-const CRUMB = { overview: '总览', users: '用户管理', devices: '设备管理', messages: '离线消息', invites: '邀请码' };
+function updateChkCount(sel, allId, cntId, unit) {
+  const all = document.querySelectorAll(sel);
+  const n = document.querySelectorAll(sel + ':checked').length;
+  $(cntId).textContent = n ? `已选 ${n} ${unit}` : '';
+  $(allId).checked = n > 0 && n === all.length;
+}
+window.toggleAllChk = (sel, allId, cntId, unit, on) => {
+  document.querySelectorAll(sel).forEach(c => c.checked = on);
+  updateChkCount(sel, allId, cntId, unit);
+};
+
+const VIEWS = ['overview', 'users', 'devices', 'groups', 'messages', 'blobs', 'storage', 'invites', 'webhooks'];
+const CRUMB = {
+  overview: '总览',
+  users: '用户管理',
+  devices: '设备管理',
+  groups: '群组管理',
+  messages: '离线消息',
+  blobs: '离线文件',
+  storage: '存储与数据占用',
+  invites: '邀请码',
+  webhooks: 'Webhook 管理'
+};
 function go(name) { location.hash = '#/' + name; }
 function showView(name) {
   if (!CRUMB[name]) name = 'overview';
   VIEWS.forEach(v => { $('view-' + v).style.display = (v === name ? '' : 'none'); });
   $('crumb').textContent = CRUMB[name];
   document.title = 'Anysend 管理后台 · ' + CRUMB[name];
-  const loader = { overview: loadOverview, users: loadUsers, devices: loadDevices, messages: loadMessages, invites: loadInvites }[name];
+  const loader = {
+    overview: loadOverview,
+    users: loadUsers,
+    devices: loadDevices,
+    groups: loadGroups,
+    messages: loadMessages,
+    blobs: loadBlobs,
+    storage: loadStorage,
+    invites: loadInvites,
+    webhooks: loadWebhooks
+  }[name];
   if (loader) loader().catch(e => { if (e.message !== '未登录') toast('加载失败：' + e.message); });
 }
 window.addEventListener('hashchange', () => showView((location.hash || '#/overview').slice(2)));
 
 async function loadOverview() {
   const stats = await api('/api/v1/admin/stats');
-  const labels = { users: '用户', devices: '设备', groups: '群组', offline_messages: '离线消息', offline_blobs: '离线文件', invites: '邀请码', webhooks: 'Webhook' };
-  const links = { users: 'users', devices: 'devices', offline_messages: 'messages', invites: 'invites' };
+  const labels = {
+    users: '用户',
+    devices: '设备',
+    groups: '群组',
+    offline_messages: '离线消息',
+    offline_blobs: '离线文件',
+    blob_disk_bytes: '存储占用',
+    invites: '邀请码',
+    webhooks: 'Webhook'
+  };
+  const links = {
+    users: 'users',
+    devices: 'devices',
+    groups: 'groups',
+    offline_messages: 'messages',
+    offline_blobs: 'blobs',
+    blob_disk_bytes: 'storage',
+    invites: 'invites',
+    webhooks: 'webhooks'
+  };
   $('stats').innerHTML = Object.entries(stats).map(([k, v]) => {
     const shown = k === 'blob_disk_bytes' ? (v / 1048576).toFixed(1) + 'M' : v;
     const target = links[k];
-    return `<div class="stat"${target ? ` onclick="go('${target}')"` : ''}><div class="num">${shown}</div><div class="lbl">${labels[k] || k}${target ? ' ▸' : ''}</div></div>`;
+    return `<div class="stat"${target ? ` onclick="go('${target}')"` : ''}><div class="num">${shown}</div><div class="lbl">${labels[k] || k} ▸</div></div>`;
   }).join('');
   const settings = await api('/api/v1/admin/settings');
   $('sw-reg').className = 'switch' + (settings.allow_registration ? ' on' : '');
@@ -236,10 +398,8 @@ async function loadOverview() {
 }
 
 // ---------------- 用户 ----------------
-let usersCache = [];
 async function loadUsers() {
   const users = await api('/api/v1/admin/users');
-  usersCache = users;
   if (!users.length) { $('user-list').innerHTML = '<p class="sub">暂无用户。</p>'; $('sel-count').textContent = ''; return; }
   $('user-list').innerHTML = users.map(u => {
     const n = u.device_count;
@@ -264,12 +424,8 @@ async function loadUsers() {
   $('sel-all').checked = false;
   updateCount();
 }
-function updateCount() {
-  const n = document.querySelectorAll('.uchk:checked').length;
-  $('sel-count').textContent = n ? `已选 ${n} 个` : '';
-  $('sel-all').checked = n > 0 && n === document.querySelectorAll('.uchk').length;
-}
-window.toggleAll = (on) => { document.querySelectorAll('.uchk').forEach(c => c.checked = on); updateCount(); };
+function updateCount() { updateChkCount('.uchk', 'sel-all', 'sel-count', '个'); }
+window.toggleAll = (on) => { toggleAllChk('.uchk', 'sel-all', 'sel-count', '个', on); };
 const CONFIRM_TEXT = {
   reset_password: (names) => `确认重置选中的用户密码为随机临时密码？\n\n${names}\n\n重置后旧密码立即失效；临时密码可在用户列表「临时密码」按钮查看和复制；用户下次登录必须先改密，改密成功后临时密码立即作废并从库中清除。`,
   disable: (names) => `确认停用选中的用户？停用后无法登录。\n\n${names}`,
@@ -307,8 +463,6 @@ window.oneUser = async (id, action, label, name) => {
   } catch (e) { $('users-err').textContent = e.message; }
 };
 
-// ---------------- A1：重置密码临时明文（阿蒙确认的妥协方案） ----------------
-// 重置后用户未改密前，管理页可查看/复制；用户改密成功后服务端清除明文，恢复只存哈希。
 function showResetResult(list) {
   showDialog(`重置完成，临时密码如下（仅此刻汇总展示一次，之后可在用户列表点「临时密码」查看）`,
     list.map(x => `<div class="urow"><div class="main"><strong>${esc(x.username)}</strong> <code>${esc(x.temp_password)}</code></div>
@@ -317,7 +471,7 @@ function showResetResult(list) {
 window.showTempPassword = async (uid) => {
   try {
     const j = await api('/api/v1/admin/users/' + encodeURIComponent(uid) + '/temp-password');
-    showDialog(`<strong>${esc(j.username)}</strong> 的临时密码`, `<div class="token-box" style="word-break:break-all;font-size:18px">${esc(j.temp_password)}</div>
+    showDialog(`${j.username} 的临时密码`, `<div class="token-box" style="word-break:break-all;font-size:18px">${esc(j.temp_password)}</div>
       <p class="sub" style="margin-top:10px">用户改密成功后此密码立即作废并从数据库清除。请勿泄露。</p>`,
       `<button class="small" data-act="copyVal" data-val="${escAttr(j.temp_password)}">复制密码</button>`);
   } catch (e) { alert(e.message); }
@@ -328,7 +482,7 @@ function showDialog(title, bodyHtml, extraBtns) {
   const mask = document.createElement('div');
   mask.id = 'tmp-pw-mask';
   mask.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:999;display:flex;align-items:center;justify-content:center;padding:16px';
-  mask.innerHTML = `<div style="background:#fff;border-radius:12px;padding:22px 26px;max-width:480px;width:100%;box-shadow:0 10px 40px rgba(0,0,0,.25)">
+  mask.innerHTML = `<div class="card" style="max-width:480px;width:100%;margin:0;max-height:85vh;overflow:auto">
     <h3 style="margin:0 0 10px;font-size:16px">${esc(title)}</h3>
     <div>${bodyHtml}</div>
     <div class="row" style="margin-top:16px;display:flex;gap:8px;justify-content:flex-end;align-items:center">
@@ -343,9 +497,9 @@ function showDialog(title, bodyHtml, extraBtns) {
 // ---------------- 设备 ----------------
 async function loadDevices() {
   const devices = await api('/api/v1/admin/devices');
-  if (!devices.length) { $('device-list').innerHTML = '<p class="sub">暂无设备。</p>'; return; }
+  if (!devices.length) { $('device-list').innerHTML = '<p class="sub">暂无设备。</p>'; $('dev-sel-count').textContent = ''; return; }
   $('device-list').innerHTML = devices.map(d => `<div class="urow">
-    <input type="checkbox" class="devchk" value="${esc(d.device_id)}" data-name="${esc(d.username)}/${esc(d.device_name)}" onchange="updateDevCount()">
+    <input type="checkbox" class="devchk" value="${esc(d.device_id)}" data-name="${esc(d.username)}/${esc(d.device_name)}" onchange="updateChkCount('.devchk','dev-sel-all','dev-sel-count','台')">
     <div class="main">
       <strong>${esc(d.device_name)}</strong> <span class="sub">@${esc(d.username)}</span>
       ${d.disabled ? '<span class="badge warn">已停用</span>' : ''}
@@ -357,65 +511,250 @@ async function loadDevices() {
       <button class="small danger" data-act="delDev" data-id="${escAttr(d.device_id)}" data-name="${escAttr(d.device_name)}">删除</button>
     </div>
   </div>`).join('');
-  $('dev-sel-all').checked = false; updateDevCount();
+  $('dev-sel-all').checked = false;
+  updateChkCount('.devchk', 'dev-sel-all', 'dev-sel-count', '台');
 }
-function updateDevCount() {
-  const n = document.querySelectorAll('.devchk:checked').length;
-  $('dev-sel-count').textContent = n ? `已选 ${n} 台` : '';
-  $('dev-sel-all').checked = n > 0 && n === document.querySelectorAll('.devchk').length;
-}
-window.toggleAllDev = (on) => { document.querySelectorAll('.devchk').forEach(c => c.checked = on); updateDevCount(); };
-window.bulkDevDelete = async () => {
+window.bulkDevices = async (action, label) => {
   const sel = [...document.querySelectorAll('.devchk:checked')];
   if (!sel.length) { alert('请先勾选设备'); return; }
   const names = sel.map(c => '· ' + c.dataset.name).join('\n');
-  if (!confirm(`删除 ${sel.length} 台设备？解绑后需重新用绑定 Token 登录。\n\n${names}`)) return;
-  if (!confirm('二次确认：真的要删除这些设备？此操作不可恢复。')) return;
-  for (const c of sel) {
-    try { await api('/api/v1/admin/devices/' + c.value, { method: 'DELETE' }); } catch (e) { toast('删除失败：' + e.message); }
-  }
-  toast('已删除 ' + sel.length + ' 台设备');
-  loadDevices();
+  if (!confirm(`${label} ${sel.length} 台设备？\n\n${names}`)) return;
+  if (action === 'delete' && !confirm('二次确认：删除后需重新用绑定 Token 登录，此操作不可恢复。')) return;
+  try {
+    await api('/api/v1/admin/devices/batch', { method: 'POST', body: JSON.stringify({ action, device_ids: sel.map(c => c.value) }) });
+    toast(`已${label} ${sel.length} 台设备`);
+    loadDevices();
+  } catch (e) { alert(e.message); }
 };
 window.toggleDev = async (id, disabled) => {
   if (!confirm(`确认${disabled ? '停用' : '启用'}该设备？${disabled ? '停用后该设备无法收发。' : ''}`)) return;
-  try { await api('/api/v1/admin/devices/' + id, { method: 'PATCH', body: JSON.stringify({ disabled }) }); loadDevices(); } catch (e) { alert(e.message); }
+  try { await api('/api/v1/admin/devices/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ disabled }) }); loadDevices(); } catch (e) { alert(e.message); }
 };
 window.delDev = async (id, name) => {
   if (!confirm(`删除设备「${name}」？`)) return;
   if (!confirm('二次确认：此操作不可恢复。')) return;
-  try { await api('/api/v1/admin/devices/' + id, { method: 'DELETE' }); toast('已删除'); loadDevices(); } catch (e) { alert(e.message); }
+  try { await api('/api/v1/admin/devices/' + encodeURIComponent(id), { method: 'DELETE' }); toast('已删除'); loadDevices(); } catch (e) { alert(e.message); }
 };
 
-// ---------------- 消息 ----------------
+// ---------------- 群组 ----------------
+let groupsCache = [];
+async function loadGroups() {
+  const groups = await api('/api/v1/admin/groups');
+  groupsCache = groups;
+  if (!groups.length) { $('group-list').innerHTML = '<p class="sub">暂无群组。</p>'; $('grp-sel-count').textContent = ''; return; }
+  $('group-list').innerHTML = groups.map(g => {
+    const mTags = (g.members || []).map(m => `<span class="badge info">@${esc(m.username)}</span>`).join('');
+    return `<div class="urow">
+      <input type="checkbox" class="grpchk" value="${esc(g.group_id)}" data-name="${esc(g.name)}" onchange="updateChkCount('.grpchk','grp-sel-all','grp-sel-count','个')">
+      <div class="main">
+        <strong>${esc(g.name)}</strong> <code>${esc(g.group_id)}</code>
+        <div class="meta">创建者 @${esc(g.created_by_username || g.created_by)} · ${g.member_count} 名成员 · ${g.pending_messages} 条离线消息 · ${fmt(g.created_at)}</div>
+        <div style="margin-top:4px">${mTags || '<span class="sub">无成员</span>'}</div>
+      </div>
+      <div class="ops">
+        <button class="small ghost" data-act="renameGroup" data-id="${escAttr(g.group_id)}" data-name="${escAttr(g.name)}">改名</button>
+        <button class="small ghost" data-act="editGroupMembers" data-id="${escAttr(g.group_id)}">成员</button>
+        <button class="small danger" data-act="delGroup" data-id="${escAttr(g.group_id)}" data-name="${escAttr(g.name)}">解散</button>
+      </div>
+    </div>`;
+  }).join('');
+  $('grp-sel-all').checked = false;
+  updateChkCount('.grpchk', 'grp-sel-all', 'grp-sel-count', '个');
+}
+window.renameGroup = async (id, oldName) => {
+  const name = prompt('输入新群组名称：', oldName);
+  if (!name || !name.trim() || name.trim() === oldName) return;
+  try { await api('/api/v1/admin/groups/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ name: name.trim() }) }); toast('已改名'); loadGroups(); } catch (e) { alert(e.message); }
+};
+window.editGroupMembers = async (id) => {
+  const grp = groupsCache.find(g => g.group_id === id);
+  if (!grp) return;
+  const users = await api('/api/v1/admin/users');
+  const currentSet = new Set((grp.members || []).map(m => m.user_id));
+  const body = users.map(u => `<label class="chk" style="display:flex;padding:6px 0;border-bottom:1px solid rgba(127,127,127,.15)">
+    <input type="checkbox" class="gm-edit-chk" value="${esc(u.user_id)}" ${currentSet.has(u.user_id) ? 'checked' : ''}>
+    <span>${esc(u.username)} <code>${esc(u.user_id)}</code></span></label>`).join('') || '<p class="sub">暂无用户</p>';
+  showDialog(`编辑群成员：${grp.name}`, body, `<button class="small" onclick="saveGroupMembers('${escAttr(id)}')">保存成员</button>`);
+};
+window.saveGroupMembers = async (id) => {
+  const member_user_ids = [...document.querySelectorAll('.gm-edit-chk:checked')].map(c => c.value);
+  try {
+    await api('/api/v1/admin/groups/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ member_user_ids }) });
+    const m = document.getElementById('tmp-pw-mask'); if (m) m.remove();
+    toast('成员已更新');
+    loadGroups();
+  } catch (e) { alert(e.message); }
+};
+window.delGroup = async (id, name) => {
+  if (!confirm(`解散群组「${name}」？关联成员和离线群消息将被清除。`)) return;
+  try { await api('/api/v1/admin/groups/' + encodeURIComponent(id), { method: 'DELETE' }); toast('已解散'); loadGroups(); } catch (e) { alert(e.message); }
+};
+window.bulkGroupsDelete = async () => {
+  const sel = [...document.querySelectorAll('.grpchk:checked')];
+  if (!sel.length) { alert('请先勾选群组'); return; }
+  const names = sel.map(c => '· ' + c.dataset.name).join('\n');
+  if (!confirm(`解散选中的 ${sel.length} 个群组？\n\n${names}`)) return;
+  try {
+    await api('/api/v1/admin/groups/batch', { method: 'POST', body: JSON.stringify({ action: 'delete', group_ids: sel.map(c => c.value) }) });
+    toast(`已解散 ${sel.length} 个群组`);
+    loadGroups();
+  } catch (e) { alert(e.message); }
+};
+
+// ---------------- 离线消息 ----------------
 async function loadMessages() {
   const list = await api('/api/v1/admin/messages?limit=200');
-  if (!list.length) { $('msg-list').innerHTML = '<p class="sub">没有待投递的离线消息。</p>'; return; }
+  if (!list.length) { $('msg-list').innerHTML = '<p class="sub">没有待投递的离线消息。</p>'; $('msg-sel-count').textContent = ''; return; }
   $('msg-list').innerHTML = list.map(m => `<div class="urow">
+    <input type="checkbox" class="msgchk" value="${esc(m.msg_id)}" onchange="updateChkCount('.msgchk','msg-sel-all','msg-sel-count','条')">
     <div class="main">
       <code>${esc(m.msg_id)}</code>
       <div class="meta">投递到设备 <code>${esc(m.to_device_id)}</code> · 类型 ${esc(m.msg_type)} · 创建 ${fmt(m.created_at)} · 过期 ${fmt(m.expire_at)}</div>
     </div>
     <div class="ops"><button class="small danger" data-act="delMsg" data-id="${escAttr(m.msg_id)}">删除</button></div>
   </div>`).join('');
+  $('msg-sel-all').checked = false;
+  updateChkCount('.msgchk', 'msg-sel-all', 'msg-sel-count', '条');
 }
 window.delMsg = async (id) => {
   if (!confirm('删除该条离线消息？删除后设备再收不到它。')) return;
   try { await api('/api/v1/admin/messages/delete', { method: 'POST', body: JSON.stringify({ msg_ids: [id] }) }); toast('已删除'); loadMessages(); } catch (e) { alert(e.message); }
+};
+window.bulkMsg = async (action) => {
+  let msg_ids = [];
+  if (action === 'delete') {
+    msg_ids = [...document.querySelectorAll('.msgchk:checked')].map(c => c.value);
+    if (!msg_ids.length) { alert('请先勾选离线消息'); return; }
+    if (!confirm(`删除选中的 ${msg_ids.length} 条离线消息？`)) return;
+  } else if (action === 'purge_expired') {
+    if (!confirm('清理所有已过期的离线消息？')) return;
+  } else if (action === 'purge_all') {
+    if (!confirm('清空全部离线消息？此操作不可恢复！')) return;
+  }
+  try {
+    const r = await api('/api/v1/admin/messages/batch', { method: 'POST', body: JSON.stringify({ action, msg_ids }) });
+    toast(`已清理 ${r.deleted} 条消息`);
+    loadMessages();
+  } catch (e) { alert(e.message); }
+};
+
+// ---------------- 离线文件 ----------------
+async function loadBlobs() {
+  const list = await api('/api/v1/admin/blobs');
+  if (!list.length) { $('blob-list').innerHTML = '<p class="sub">暂无离线文件。</p>'; $('blob-sel-count').textContent = ''; return; }
+  const now = Date.now() / 1000;
+  $('blob-list').innerHTML = list.map(b => {
+    const expired = b.expire_at <= now;
+    const incomplete = b.uploaded_size < b.file_size;
+    const badges = (expired ? '<span class="badge warn">已过期</span>' : '') +
+      (incomplete ? '<span class="badge info">未传完</span>' : '') +
+      (!b.disk_exists ? '<span class="badge warn">磁盘文件缺失</span>' : '');
+    return `<div class="urow">
+      <input type="checkbox" class="blobchk" value="${esc(b.blob_id)}" onchange="updateChkCount('.blobchk','blob-sel-all','blob-sel-count','个')">
+      <div class="main">
+        <code>${esc(b.blob_id)}</code>${badges}
+        <div class="meta">上传者 @${esc(b.owner_username || '未知')} / ${esc(b.owner_device_name || b.owner_device_id)} · 大小 ${fmtBytes(b.file_size)}（已传 ${fmtBytes(b.uploaded_size)}）· 引用 ${b.ref_count}</div>
+        <div class="meta">创建 ${fmt(b.created_at)} · 过期 ${fmt(b.expire_at)}</div>
+      </div>
+      <div class="ops"><button class="small danger" data-act="delBlob" data-id="${escAttr(b.blob_id)}">删除</button></div>
+    </div>`;
+  }).join('');
+  $('blob-sel-all').checked = false;
+  updateChkCount('.blobchk', 'blob-sel-all', 'blob-sel-count', '个');
+}
+window.delBlob = async (id) => {
+  if (!confirm('删除该离线文件及其磁盘内容？')) return;
+  try { await api('/api/v1/admin/blobs/' + encodeURIComponent(id), { method: 'DELETE' }); toast('已删除'); loadBlobs(); } catch (e) { alert(e.message); }
+};
+window.bulkBlobs = async (action) => {
+  let blob_ids = [];
+  if (action === 'delete') {
+    blob_ids = [...document.querySelectorAll('.blobchk:checked')].map(c => c.value);
+    if (!blob_ids.length) { alert('请先勾选离线文件'); return; }
+    if (!confirm(`删除选中的 ${blob_ids.length} 个离线文件？`)) return;
+  } else if (action === 'purge_expired') {
+    if (!confirm('清理所有已过期的离线文件？')) return;
+  } else if (action === 'purge_incomplete') {
+    if (!confirm('清理所有未上传完成的离线文件？')) return;
+  }
+  try {
+    const r = await api('/api/v1/admin/blobs/batch', { method: 'POST', body: JSON.stringify({ action, blob_ids }) });
+    toast(`已清理 ${r.deleted} 个文件`);
+    loadBlobs();
+  } catch (e) { alert(e.message); }
+};
+
+// ---------------- 存储与数据占用 ----------------
+async function loadStorage() {
+  const s = await api('/api/v1/admin/storage');
+  const totalBytes = Number(s.blob_disk_bytes || 0) + Number(s.db_file_bytes || 0) + Number(s.avatar_disk_bytes || 0);
+  const quota = Math.max(1, Number(s.max_total_blobs_bytes || 1));
+  const pct = Math.min(100, Math.round((Number(s.blob_db_bytes || 0) / quota) * 100));
+  $('storage-summary').innerHTML = `
+    <div style="margin-bottom:12px">
+      <div class="row" style="justify-content:space-between">
+        <span style="font-size:13.5px">离线文件配额使用：<strong>${fmtBytes(s.blob_db_bytes)}</strong> / ${fmtBytes(s.max_total_blobs_bytes)}</span>
+        <span class="sub">${pct}%</span>
+      </div>
+      <div class="bar-bg"><div class="bar-fill" style="width:${pct}%"></div></div>
+    </div>
+    <div class="kv-grid">
+      <div class="kv"><div class="k">总数据占用（估算）</div><div class="v">${fmtBytes(totalBytes)}</div></div>
+      <div class="kv"><div class="k">离线文件磁盘实际占用</div><div class="v">${fmtBytes(s.blob_disk_bytes)} <span class="sub">(${s.blob_disk_count} 个)</span></div></div>
+      <div class="kv"><div class="k">SQLite 数据库</div><div class="v">${fmtBytes(s.db_file_bytes)}</div></div>
+      <div class="kv"><div class="k">头像目录</div><div class="v">${fmtBytes(s.avatar_disk_bytes)} <span class="sub">(${s.avatar_file_count} 个)</span></div></div>
+      <div class="kv"><div class="k">可清理过期文件</div><div class="v">${fmtBytes(s.expired_blob_bytes)} <span class="sub">(${s.expired_blob_count} 个)</span></div></div>
+      <div class="kv"><div class="k">磁盘孤儿文件</div><div class="v">${fmtBytes(s.orphan_bytes)} <span class="sub">(${s.orphan_count} 个)</span></div></div>
+      <div class="kv"><div class="k">待投递离线消息</div><div class="v">${s.offline_message_count} 条 <span class="sub">(过期 ${s.expired_message_count})</span></div></div>
+    </div>`;
+
+  const users = s.per_user || [];
+  if (!users.length) { $('storage-users').innerHTML = '<p class="sub">暂无用户数据。</p>'; $('st-user-count').textContent = ''; return; }
+  $('storage-users').innerHTML = users.map(u => `<div class="urow">
+    <input type="checkbox" class="stuchk" value="${esc(u.user_id)}" data-name="${esc(u.username)}" onchange="updateChkCount('.stuchk','st-user-all','st-user-count','人')">
+    <div class="main">
+      <strong>${esc(u.username)}</strong> <code>${esc(u.user_id)}</code>
+      <div class="meta">${u.device_count} 台设备 · 离线文件 ${u.blob_count} 个（${fmtBytes(u.blob_bytes)}）· 离线消息 ${u.message_count} 条</div>
+    </div>
+  </div>`).join('');
+  $('st-user-all').checked = false;
+  updateChkCount('.stuchk', 'st-user-all', 'st-user-count', '人');
+}
+window.runStorageTargetCleanup = async () => {
+  const targets = [...document.querySelectorAll('.st-target:checked')].map(c => c.value);
+  if (!targets.length) { alert('请先勾选清理项'); return; }
+  if (!confirm(`确认执行所选清理（${targets.length} 项）？此操作不可恢复。`)) return;
+  try {
+    const r = await api('/api/v1/admin/storage/cleanup', { method: 'POST', body: JSON.stringify({ targets }) });
+    toast(`清理完成：文件 ${r.deleted_blobs} 个，消息 ${r.deleted_messages} 条，孤儿 ${r.deleted_orphans} 个`);
+    document.querySelectorAll('.st-target:checked').forEach(c => c.checked = false);
+    loadStorage();
+  } catch (e) { alert(e.message); }
+};
+window.runStorageUserCleanup = async () => {
+  const sel = [...document.querySelectorAll('.stuchk:checked')];
+  if (!sel.length) { alert('请先勾选用户'); return; }
+  const names = sel.map(c => '· ' + c.dataset.name).join('\n');
+  if (!confirm(`清理以下用户的全部离线文件与离线消息？\n\n${names}`)) return;
+  try {
+    const r = await api('/api/v1/admin/storage/cleanup', { method: 'POST', body: JSON.stringify({ user_ids: sel.map(c => c.value) }) });
+    toast(`清理完成：文件 ${r.deleted_blobs} 个，消息 ${r.deleted_messages} 条`);
+    loadStorage();
+  } catch (e) { alert(e.message); }
 };
 
 // ---------------- 邀请码 ----------------
 let lastInvite = null;
 async function loadInvites() {
   const list = await api('/api/v1/admin/invites');
-  if (!list.length) { $('invite-list').innerHTML = '<p class="sub">暂无邀请码。</p>'; return; }
+  if (!list.length) { $('invite-list').innerHTML = '<p class="sub">暂无邀请码。</p>'; $('inv-sel-count').textContent = ''; return; }
   const now = Date.now() / 1000;
   $('invite-list').innerHTML = list.map(i => {
     const usedUp = i.used_count >= i.max_uses, expired = i.expire_at < now;
     const status = usedUp ? '<strong style="color:#e5484d">已用完</strong>' : expired ? '<strong style="color:#e5484d">已过期</strong>' : '<strong style="color:#2e9e5b">可用</strong>';
     const remain = Math.max(0, i.max_uses - i.used_count);
     return `<details class="item">
-      <summary><code>${esc(i.code)}</code> ${status} <span class="meta" style="display:inline;margin:0">剩余 ${remain}/${i.max_uses} 次</span></summary>
+      <summary><input type="checkbox" class="invchk" value="${esc(i.code)}" onclick="event.stopPropagation()" onchange="updateChkCount('.invchk','inv-sel-all','inv-sel-count','个')" style="margin-right:6px;vertical-align:middle"><code>${esc(i.code)}</code> ${status} <span class="meta" style="display:inline;margin:0">剩余 ${remain}/${i.max_uses} 次</span></summary>
       <div class="meta">生成 ${fmt(i.created_at)} · 过期 ${fmt(i.expire_at)} · 已用 ${i.used_count}/${i.max_uses}${i.note ? ' · 备注 ' + esc(i.note) : ''}</div>
       <div class="meta">注册链接：<code>${esc(location.origin + '/register?code=' + encodeURIComponent(i.code))}</code></div>
       <div class="row" style="margin-top:8px">
@@ -425,7 +764,24 @@ async function loadInvites() {
       </div>
     </details>`;
   }).join('');
+  $('inv-sel-all').checked = false;
+  updateChkCount('.invchk', 'inv-sel-all', 'inv-sel-count', '个');
 }
+window.bulkInvites = async (action) => {
+  let codes = [];
+  if (action === 'delete') {
+    codes = [...document.querySelectorAll('.invchk:checked')].map(c => c.value);
+    if (!codes.length) { alert('请先勾选邀请码'); return; }
+    if (!confirm(`批量作废选中的 ${codes.length} 个邀请码？`)) return;
+  } else if (action === 'purge_inactive') {
+    if (!confirm('清理所有已过期或已用完的邀请码？')) return;
+  }
+  try {
+    const r = await api('/api/v1/admin/invites/batch', { method: 'POST', body: JSON.stringify({ action, codes }) });
+    toast(`已清理 ${r.deleted} 个邀请码`);
+    loadInvites();
+  } catch (e) { alert(e.message); }
+};
 window.genInvite = async () => {
   $('invite-err').textContent = ''; $('invite-new').innerHTML = '';
   const hours = parseInt($('invite-hours').value, 10) || 24;
@@ -456,7 +812,68 @@ window.copyRegLink = (btn) => {
 };
 window.delInvite = async (code) => {
   if (!confirm('作废邀请码 ' + code + '？作废后立即无法用于注册。')) return;
-  try { await api('/api/v1/admin/invites/' + code, { method: 'DELETE' }); toast('已作废'); loadInvites(); } catch (e) { alert(e.message); }
+  try { await api('/api/v1/admin/invites/' + encodeURIComponent(code), { method: 'DELETE' }); toast('已作废'); loadInvites(); } catch (e) { alert(e.message); }
+};
+
+// ---------------- Webhook ----------------
+window.onWhTypeChange = () => {
+  const t = $('wh-type').value;
+  $('wh-target').style.display = t === 'broadcast' ? 'none' : '';
+  $('wh-target').placeholder = t === 'user' ? '目标 user_id' : '目标 group_id';
+};
+async function loadWebhooks() {
+  const list = await api('/api/v1/admin/webhooks');
+  if (!list.length) { $('webhook-list').innerHTML = '<p class="sub">暂无 Webhook。</p>'; $('wh-sel-count').textContent = ''; return; }
+  $('webhook-list').innerHTML = list.map(w => `<div class="urow">
+    <input type="checkbox" class="whchk" value="${esc(w.webhook_id)}" data-name="${esc(w.name)}" onchange="updateChkCount('.whchk','wh-sel-all','wh-sel-count','个')">
+    <div class="main">
+      <strong>${esc(w.name)}</strong>
+      ${w.enabled ? '<span class="badge ok">已启用</span>' : '<span class="badge warn">已停用</span>'}
+      <code>${esc(w.webhook_id)}</code>
+      <div class="meta">目标：${esc(w.target_type)}${w.target_id ? ' (' + esc(w.target_id) + ')' : ''} · 创建 ${fmt(w.created_at)}</div>
+      <div class="meta">调用地址：<code>${esc(w.invoke_url)}</code></div>
+      <div class="meta">Secret：<code>${esc(w.secret)}</code></div>
+    </div>
+    <div class="ops">
+      <button class="small ghost" data-act="copyVal" data-val="${escAttr(w.invoke_url)}">复制地址</button>
+      <button class="small ghost" data-act="copyVal" data-val="${escAttr(w.secret)}">复制密钥</button>
+      <button class="${w.enabled ? 'small' : 'small ghost'}" data-act="toggleWh" data-id="${escAttr(w.webhook_id)}" data-enable="${w.enabled ? '0' : '1'}">${w.enabled ? '停用' : '启用'}</button>
+      <button class="small danger" data-act="delWh" data-id="${escAttr(w.webhook_id)}" data-name="${escAttr(w.name)}">删除</button>
+    </div>
+  </div>`).join('');
+  $('wh-sel-all').checked = false;
+  updateChkCount('.whchk', 'wh-sel-all', 'wh-sel-count', '个');
+}
+window.createWebhook = async () => {
+  $('wh-err').textContent = '';
+  const name = $('wh-name').value.trim();
+  const target_type = $('wh-type').value;
+  const target_id = $('wh-target').value.trim();
+  if (!name) { $('wh-err').textContent = '请输入 Webhook 名称'; return; }
+  try {
+    await api('/api/v1/admin/webhooks', { method: 'POST', body: JSON.stringify({ name, target_type, target_id: target_id || null }) });
+    $('wh-name').value = ''; $('wh-target').value = '';
+    toast('Webhook 已创建');
+    loadWebhooks();
+  } catch (e) { $('wh-err').textContent = e.message; }
+};
+window.toggleWebhook = async (id, enabled) => {
+  try { await api('/api/v1/admin/webhooks/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ enabled }) }); toast(enabled ? '已启用' : '已停用'); loadWebhooks(); } catch (e) { alert(e.message); }
+};
+window.delWebhook = async (id, name) => {
+  if (!confirm(`删除 Webhook「${name}」？`)) return;
+  try { await api('/api/v1/admin/webhooks/' + encodeURIComponent(id), { method: 'DELETE' }); toast('已删除'); loadWebhooks(); } catch (e) { alert(e.message); }
+};
+window.bulkWebhooks = async (action, label) => {
+  const sel = [...document.querySelectorAll('.whchk:checked')];
+  if (!sel.length) { alert('请先勾选 Webhook'); return; }
+  const names = sel.map(c => '· ' + c.dataset.name).join('\n');
+  if (!confirm(`${label}选中的 ${sel.length} 个 Webhook？\n\n${names}`)) return;
+  try {
+    await api('/api/v1/admin/webhooks/batch', { method: 'POST', body: JSON.stringify({ action, webhook_ids: sel.map(c => c.value) }) });
+    toast(`已${label} ${sel.length} 个 Webhook`);
+    loadWebhooks();
+  } catch (e) { alert(e.message); }
 };
 
 // ---------------- 设置 ----------------

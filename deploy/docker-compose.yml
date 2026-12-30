@@ -17,6 +17,7 @@ services:
       - RUST_LOG=info
       - BIND_ADDR=0.0.0.0:8080
       - DATA_DIR=/data
+      - ADMIN_NAME=${ANYSEND_ADMIN_NAME:-admin}
       - ADMIN_TOKEN=${ANYSEND_ADMIN_TOKEN:-change-me-admin-token-please-use-random}
       # 域名版：绑定 Token、Blob 上传地址、Webhook 调用地址均以此域名为准
       - PUBLIC_URL=https://anysend-hub.example.com

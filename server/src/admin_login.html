@@ -24,10 +24,11 @@
 <body>
 <div class="card">
   <h1>anysend 管理后台</h1>
-  <p class="sub">输入管理令牌（ADMIN_TOKEN）登录</p>
+  <p class="sub">输入管理员用户名（ADMIN_NAME）与管理令牌（ADMIN_TOKEN）登录</p>
   <div class="err" id="err"></div>
   <form id="f">
-    <input id="token" type="password" placeholder="管理令牌" autocomplete="off" autofocus>
+    <input id="name" type="text" placeholder="管理员用户名" autocomplete="username" autofocus>
+    <input id="token" type="password" placeholder="管理令牌" autocomplete="current-password">
     <button type="submit">登录</button>
   </form>
 </div>
@@ -40,7 +41,10 @@ document.getElementById('f').addEventListener('submit', async (e) => {
     const resp = await fetch('/admin/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: document.getElementById('token').value })
+      body: JSON.stringify({
+        name: document.getElementById('name').value,
+        token: document.getElementById('token').value
+      })
     });
     if (resp.ok) { location.replace('/admin'); return; }
     err.textContent = (await resp.json().catch(() => ({}))).error || '登录失败';

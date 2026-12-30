@@ -8,6 +8,7 @@ pub struct AppConfig {
     pub db_path: PathBuf,
     pub blob_dir: PathBuf,
     pub avatar_dir: PathBuf,
+    pub admin_name: String,
     pub admin_token: String,
     pub public_url: String,
     pub relay_url: String,
@@ -31,6 +32,7 @@ impl std::fmt::Debug for AppConfig {
             .field("public_url", &self.public_url)
             .field("relay_url", &self.relay_url)
             .field("ntfy_public_url", &self.ntfy_public_url)
+            .field("admin_name", &self.admin_name)
             .field("admin_token", &"<redacted>")
             .field("session_secret", &"<redacted>")
             .finish()
@@ -65,12 +67,19 @@ impl AppConfig {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
+        let admin_name = env::var("ADMIN_NAME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "admin".into());
+
         Self {
             bind_addr: env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
             data_dir,
             db_path,
             blob_dir,
             avatar_dir,
+            admin_name,
             admin_token: env::var("ADMIN_TOKEN").unwrap_or_else(|_| "change-me-admin-token".into()),
             session_secret: String::new(),
             public_url: env::var("PUBLIC_URL")
