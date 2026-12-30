@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_models.dart';
 
@@ -87,8 +88,54 @@ class LanService {
   onDirectFileReceived;
   void Function()? onPeersChanged;
 
+  static const String _kKnownPeersKey = 'lan_known_peers_v1';
+  final Map<String, String> _rememberedIps = {};
+
+  static bool _isVirtualInterface(String name) {
+    final lower = name.toLowerCase();
+    return lower.contains('vethernet') ||
+        lower.contains('wsl') ||
+        lower.contains('docker') ||
+        lower.contains('vmware') ||
+        lower.contains('virtualbox') ||
+        lower.contains('vbox') ||
+        lower.contains('hyper-v') ||
+        lower.contains('tailscale') ||
+        lower.contains('clash') ||
+        lower.contains('mihomo') ||
+        lower.startsWith('tun') ||
+        lower.startsWith('tap') ||
+        lower.startsWith('wg') ||
+        lower.startsWith('utun') ||
+        lower.startsWith('br-');
+  }
+
+  Future<void> _loadRememberedPeers() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kKnownPeersKey);
+      if (raw == null || raw.isEmpty) return;
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      _rememberedIps.clear();
+      m.forEach((k, v) {
+        if (v is String && v.isNotEmpty) _rememberedIps[k] = v;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _rememberPeerIp(String deviceId, String ip) async {
+    if (deviceId.isEmpty || ip.isEmpty) return;
+    if (_rememberedIps[deviceId] == ip) return;
+    _rememberedIps[deviceId] = ip;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kKnownPeersKey, jsonEncode(_rememberedIps));
+    } catch (_) {}
+  }
+
   Future<void> start(ClientSession session) async {
     await stop();
+    await _loadRememberedPeers();
     try {
       _httpServer = await HttpServer.bind(InternetAddress.anyIPv4, 0);
       _httpPort = _httpServer!.port;
@@ -142,19 +189,17 @@ class LanService {
     });
     final data = utf8.encode(payload);
 
-    // 关键修复：除了受限广播 255.255.255.255，还要对本机每个网卡的
-    // 子网定向广播地址各发一份（系统已算好，如 192.168.5.255）。开着 VPN /
-    // 虚拟网卡时，受限广播通常从默认路由（VPN 隧道）出去，局域网里根本收
-    // 不到；定向广播命中各网段的直连路由，不会被 VPN 默认路由吞掉。
-    final targets = <String>{'255.255.255.255'};
+    // 1. 过滤虚拟网卡（WSL/Docker/VPN tun），只对真实物理网卡发定向广播
+    // 2. 叠加已记住的对端历史内网 IP 做单播探测，绕过路由器 AP 隔离/广播抑制
+    final targets = <String>{'255.255.255.255', ..._rememberedIps.values};
     try {
       final ifs = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
         includeLoopback: false,
       );
       for (final itf in ifs) {
+        if (_isVirtualInterface(itf.name)) continue;
         for (final a in itf.addresses) {
-          // 优先用 SDK 自带 broadcast，缺省时由 IP+前缀自算定向广播
           final ip = a.address;
           final p = a.prefixLength;
           final inv = p <= 0 || p > 32 ? 24 : p; // 异常前缀按 /24 兜底
@@ -208,6 +253,7 @@ class LanService {
       );
       final existed = peers.containsKey(deviceId);
       peers[deviceId] = peer;
+      unawaited(_rememberPeerIp(deviceId, peer.ip));
       if (!existed) {
         onPeersChanged?.call();
       }

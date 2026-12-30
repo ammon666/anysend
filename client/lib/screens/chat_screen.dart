@@ -3,8 +3,10 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter/gestures.dart';
@@ -48,6 +50,7 @@ class _ChatScreenState extends State<ChatScreen> {
   String _query = '';
   final Map<String, Uint8List?> _thumbCache = {};
   bool _sendingFile = false;
+  bool _dragging = false;
   int _lastMsgCount = -1;
   bool _autoFollow = true;
 
@@ -108,30 +111,97 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _pickAndSendFile() async {
-    final file = await FilePicker.pickFile();
-    final path = file?.path;
-    final name = file?.name;
-    if (path == null || name == null) return;
+    final result = await FilePicker.pickFiles(allowMultiple: true);
+    if (result == null || result.files.isEmpty) return;
+    final paths = result.files
+        .map((f) => f.path)
+        .whereType<String>()
+        .where((s) => s.isNotEmpty)
+        .toList();
+    await _sendFiles(paths);
+  }
 
+  Future<void> _sendFiles(List<String> paths) async {
+    if (paths.isEmpty || _sendingFile || widget.isWebhook) return;
     setState(() => _sendingFile = true);
     try {
-      await widget.controller.sendFile(
-        conversationId: widget.conversationId,
-        filePath: path,
-        fileName: name,
-        targetUserId: widget.targetUserId,
-        groupId: widget.groupId,
-      );
-      final reason = widget.controller.lastSendBlockReason;
-      if (reason != null && mounted) {
-        widget.controller.lastSendBlockReason = null;
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(reason)));
+      for (final filePath in paths) {
+        final f = File(filePath);
+        if (!f.existsSync()) continue;
+        await widget.controller.sendFile(
+          conversationId: widget.conversationId,
+          filePath: filePath,
+          fileName: p.basename(filePath),
+          targetUserId: widget.targetUserId,
+          groupId: widget.groupId,
+        );
+        final reason = widget.controller.lastSendBlockReason;
+        if (reason != null && mounted) {
+          widget.controller.lastSendBlockReason = null;
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(reason)));
+        }
       }
       _scrollToBottom();
     } finally {
       if (mounted) setState(() => _sendingFile = false);
     }
+  }
+
+  Future<bool> _tryPasteFileOrImage() async {
+    if (!Platform.isWindows || widget.isWebhook || _sendingFile) return false;
+    // 1. 先检查剪贴板文本是否为本地文件路径
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final rawText = clip?.text?.trim() ?? '';
+    if (rawText.isNotEmpty) {
+      final cleaned = rawText.replaceAll('"', '');
+      if (!cleaned.contains('\n') && File(cleaned).existsSync()) {
+        await _sendFiles([cleaned]);
+        if (mounted) showToast(context, '已粘贴发送文件');
+        return true;
+      }
+    }
+    // 2. 通过 PowerShell 检查 Windows 剪贴板中的文件列表或截图
+    try {
+      final tmpDir = await getTemporaryDirectory();
+      final outPng = p.join(
+        tmpDir.path,
+        'anysend_paste_${DateTime.now().millisecondsSinceEpoch}.png',
+      );
+      final ps = '''
+Add-Type -AssemblyName System.Windows.Forms
+if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
+  [System.Windows.Forms.Clipboard]::GetFileDropList() | ForEach-Object { Write-Output ("FILE:" + \$_) }
+} elseif ([System.Windows.Forms.Clipboard]::ContainsImage()) {
+  \$img = [System.Windows.Forms.Clipboard]::GetImage()
+  \$img.Save('${outPng.replaceAll("'", "''")}', [System.Drawing.Imaging.ImageFormat]::Png)
+  Write-Output ("IMG:${outPng.replaceAll("'", "''")}")
+}
+''';
+      final res = await Process.run(
+        'powershell',
+        ['-NoProfile', '-STA', '-Command', ps],
+      ).timeout(const Duration(seconds: 4));
+      final lines = (res.stdout as String)
+          .split(RegExp(r'\r?\n'))
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final files = <String>[];
+      for (final line in lines) {
+        if (line.startsWith('FILE:')) {
+          files.add(line.substring(5));
+        } else if (line.startsWith('IMG:')) {
+          files.add(line.substring(4));
+        }
+      }
+      if (files.isNotEmpty) {
+        await _sendFiles(files);
+        if (mounted) showToast(context, '已粘贴发送 ${files.length} 个项目');
+        return true;
+      }
+    } catch (_) {}
+    return false;
   }
 
   /// [animate] = false 用于初次进会话：直接贴底不播动画，避免「打开先看到中间再滑到底」的跳动；
@@ -190,6 +260,16 @@ class _ChatScreenState extends State<ChatScreen> {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('无法打开文件: `$e')));
     }
+  }
+
+  Future<void> _revealInFolder(String path) async {
+    try {
+      if (Platform.isWindows) {
+        await Process.start('explorer.exe', ['/select,', path]);
+      } else {
+        await OpenFilex.open(p.dirname(path));
+      }
+    } catch (_) {}
   }
 
   /// 点击图片直接全屏预览。有缩略图时先显示缩略图，原图在后台下载解密后热替换。
@@ -865,7 +945,22 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
             ],
           ),
-          body: Column(
+          body: DropTarget(
+            onDragEntered: (_) {
+              if (!widget.isWebhook) setState(() => _dragging = true);
+            },
+            onDragExited: (_) {
+              if (_dragging) setState(() => _dragging = false);
+            },
+            onDragDone: (details) async {
+              setState(() => _dragging = false);
+              if (widget.isWebhook) return;
+              final paths = details.files.map((f) => f.path).toList();
+              await _sendFiles(paths);
+            },
+            child: Stack(
+              children: [
+                Column(
             children: [
               if (!widget.isWebhook)
                 Padding(
@@ -950,19 +1045,29 @@ class _ChatScreenState extends State<ChatScreen> {
                           onPressed: _sendingFile ? null : _pickAndSendFile,
                         ),
                         Expanded(
-                          child: TextField(
-                            controller: _inputCtrl,
-                            minLines: 1,
-                            maxLines: 4,
-                            textInputAction: TextInputAction.send,
-                            onSubmitted: (_) => _sendText(),
-                            decoration: const InputDecoration(
-                              hintText: '输入消息（离线也可发送）',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                              contentPadding: EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 10,
+                          child: Focus(
+                            onKeyEvent: (_, event) {
+                              if (event is KeyDownEvent &&
+                                  event.logicalKey == LogicalKeyboardKey.keyV &&
+                                  HardwareKeyboard.instance.isControlPressed) {
+                                unawaited(_tryPasteFileOrImage());
+                              }
+                              return KeyEventResult.ignored;
+                            },
+                            child: TextField(
+                              controller: _inputCtrl,
+                              minLines: 1,
+                              maxLines: 4,
+                              textInputAction: TextInputAction.send,
+                              onSubmitted: (_) => _sendText(),
+                              decoration: const InputDecoration(
+                                hintText: '输入消息（离线也可发送）',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
                               ),
                             ),
                           ),
@@ -978,6 +1083,31 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
             ],
           ),
+          if (_dragging)
+            Positioned.fill(
+              child: Container(
+                color: cs.primary.withValues(alpha: 0.14),
+                alignment: Alignment.center,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 14,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cs.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: cs.primary, width: 2),
+                  ),
+                  child: const Text(
+                    '松手即发送文件到当前会话',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
         );
       },
     );
@@ -1315,6 +1445,14 @@ class _ChatScreenState extends State<ChatScreen> {
                 icon: const Icon(Icons.open_in_new_rounded, size: 16),
                 label: const Text('打开'),
               ),
+              if (Platform.isWindows) ...[
+                const SizedBox(width: 6),
+                IconButton.filledTonal(
+                  tooltip: '打开所在文件夹',
+                  onPressed: () => _revealInFolder(offer.localPath!),
+                  icon: const Icon(Icons.folder_open_rounded, size: 18),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 4),
