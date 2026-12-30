@@ -162,7 +162,7 @@ class _AnysendKeepAliveHandler extends TaskHandler {
     if (_isolateNotifications != null) return;
     final plugin = FlutterLocalNotificationsPlugin();
     await plugin.initialize(
-      const InitializationSettings(
+      settings: const InitializationSettings(
         android: AndroidInitializationSettings('@mipmap/ic_launcher'),
       ),
     );
