@@ -128,11 +128,11 @@ class WindowsIntegrationService {
         p.join(Platform.environment['USERPROFILE']!, 'Desktop'),
     ];
     final ps = [
-      "\$dirs = @(" + dirs.map((d) => "'" + d.replaceAll("'", "''") + "'").join(',') + ")",
+      "\$dirs = @(${dirs.map((d) => "'${d.replaceAll("'", "''")}'").join(',')})",
       "foreach (\$d in \$dirs) { if (Test-Path \$d) { \$list += \$d } }",
       "\$wsh = New-Object -ComObject WScript.Shell",
-      "\$exe = '" + exe.replaceAll("'", "''") + "'",
-      "\$exeDir = '" + exeDir.replaceAll("'", "''") + "'",
+      "\$exe = '${exe.replaceAll("'", "''")}'",
+      "\$exeDir = '${exeDir.replaceAll("'", "''")}'",
       "\$fixed = 0",
       "foreach (\$d in \$list) {",
       "  Get-ChildItem \$d -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { \$_.BaseName -like '*Anysend*' } | ForEach-Object {",
