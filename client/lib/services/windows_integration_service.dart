@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 /// Windows 集成：右键菜单（二级子菜单「发送给自己 / 发送给…」）、「发送到」子菜单，
@@ -14,20 +14,19 @@ class WindowsIntegrationService {
   static const String argSelf = '--send-self';
   static const String argPick = '--send-pick';
 
-  /// 经典右键菜单二级子菜单：父项不带 command，子项各带 command
+  /// Windows 官方 ExtendedSubCommandsKey 静态级联菜单注册路径（当前用户，无需管理员权限）。
   static const String _regParent = r'HKCU\Software\Classes\*\shell\Anysend';
-  static const String _regSelf =
-      r'HKCU\Software\Classes\*\shell\Anysend\SendSelf';
-  static const String _regSelfCmd =
-      r'HKCU\Software\Classes\*\shell\Anysend\SendSelf\command';
-  static const String _regPick =
-      r'HKCU\Software\Classes\*\shell\Anysend\SendPick';
-  static const String _regPickCmd =
-      r'HKCU\Software\Classes\*\shell\Anysend\SendPick\command';
+  static const String _regExtended = '$_regParent\\ExtendedSubCommandsKey';
+  static const String _regShell = '$_regExtended\\Shell';
+  static const String _regSelf = '$_regShell\\SendSelf';
+  static const String _regSelfCmd = '$_regSelf\\command';
+  static const String _regPick = '$_regShell\\SendPick';
+  static const String _regPickCmd = '$_regPick\\command';
 
-  /// 旧版单层菜单遗留
-  static const String _regLegacyCmd =
-      r'HKCU\Software\Classes\*\shell\Anysend\command';
+  /// 旧版错误级联结构：子项直接挂在父项下，及更早的单层命令。
+  static const String _regLegacySelf = '$_regParent\\SendSelf';
+  static const String _regLegacyPick = '$_regParent\\SendPick';
+  static const String _regLegacyCmd = '$_regParent\\command';
 
   HttpServer? _ipcServer;
 
@@ -128,32 +127,32 @@ class WindowsIntegrationService {
         p.join(Platform.environment['USERPROFILE']!, 'Desktop'),
     ];
     final ps = [
-      "\$dirs = @(${dirs.map((d) => "'${d.replaceAll("'", "''")}'").join(',')})",
-      "foreach (\$d in \$dirs) { if (Test-Path \$d) { \$list += \$d } }",
-      "\$wsh = New-Object -ComObject WScript.Shell",
-      "\$exe = '${exe.replaceAll("'", "''")}'",
-      "\$exeDir = '${exeDir.replaceAll("'", "''")}'",
-      "\$fixed = 0",
-      "foreach (\$d in \$list) {",
-      "  Get-ChildItem \$d -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { \$_.BaseName -like '*Anysend*' } | ForEach-Object {",
+      "\\$dirs = @(${dirs.map((d) => "'${d.replaceAll("'", "''")}'").join(',')})",
+      "foreach (\\$d in \\$dirs) { if (Test-Path \\$d) { \\$list += \\$d } }",
+      "\\$wsh = New-Object -ComObject WScript.Shell",
+      "\\$exe = '${exe.replaceAll("'", "''")}'",
+      "\\$exeDir = '${exeDir.replaceAll("'", "''")}'",
+      "\\$fixed = 0",
+      "foreach (\\$d in \\$list) {",
+      "  Get-ChildItem \\$d -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { \\$_.BaseName -like '*Anysend*' } | ForEach-Object {",
       "    try {",
-      "      \$s = \$wsh.CreateShortcut(\$_.FullName)",
-      "      \$t = \$s.TargetPath",
-      "      if (\$t -and \$t -ne \$exe) {",
-      "        \$tExists = Test-Path \$t",
-      "        \$tName = [System.IO.Path]::GetFileName(\$t).ToLower()",
-      "        if (-not \$tExists -or \$tName -eq 'anysend_client.exe') {",
-      "          \$s.TargetPath = \$exe",
-      "          \$s.IconLocation = \$exe + ',0'",
-      "          \$s.WorkingDirectory = \$exeDir",
-      "          \$s.Save()",
-      "          \$fixed++",
+      "      \\$s = \\$wsh.CreateShortcut(\\$_.FullName)",
+      "      \\$t = \\$s.TargetPath",
+      "      if (\\$t -and \\$t -ne \\$exe) {",
+      "        \\$tExists = Test-Path \\$t",
+      "        \\$tName = [System.IO.Path]::GetFileName(\\$t).ToLower()",
+      "        if (-not \\$tExists -or \\$tName -eq 'anysend_client.exe') {",
+      "          \\$s.TargetPath = \\$exe",
+      "          \\$s.IconLocation = \\$exe + ',0'",
+      "          \\$s.WorkingDirectory = \\$exeDir",
+      "          \\$s.Save()",
+      "          \\$fixed++",
       "        }",
       "      }",
       "    } catch {}",
       "  }",
       "}",
-      "Write-Output \$fixed",
+      "Write-Output \\$fixed",
     ].join("; ");
     try {
       final res = await Process.run('powershell', [
@@ -165,7 +164,7 @@ class WindowsIntegrationService {
       ]);
       debugPrint('fixStaleShortcuts fixed=${(res.stdout as String).trim()}');
     } catch (e) {
-      debugPrint('fixStaleShortcuts failed: \$e');
+      debugPrint('fixStaleShortcuts failed: \\$e');
     }
   }
 
@@ -195,10 +194,91 @@ class WindowsIntegrationService {
     }
   }
 
+  /// 注册表中必须存在的键/值。逐项验证，旧错误结构或半成品不会被显示为“已注册”。
+  @visibleForTesting
+  static List<List<String>> requiredContextMenuRegistryQueries() => [
+    ['query', _regParent, '/v', 'MUIVerb'],
+    ['query', _regParent, '/v', 'Icon'],
+    ['query', _regExtended],
+    ['query', _regShell],
+    ['query', _regSelf, '/v', 'MUIVerb'],
+    ['query', _regSelf, '/v', 'Icon'],
+    ['query', _regSelfCmd, '/ve'],
+    ['query', _regPick, '/v', 'MUIVerb'],
+    ['query', _regPick, '/v', 'Icon'],
+    ['query', _regPickCmd, '/ve'],
+  ];
+
+  @visibleForTesting
+  static List<List<String>> obsoleteContextMenuRegistryQueries() => [
+    ['query', _regParent, '/ve'],
+    ['query', _regLegacySelf],
+    ['query', _regLegacyPick],
+    ['query', _regLegacyCmd],
+  ];
+
+  /// 生成可直接传给 reg.exe 的操作序列。保留 argv 传参，路径含空格/撇号时不经 cmd 解析。
+  @visibleForTesting
+  static List<List<String>> contextMenuRegistryCommands(String exe) {
+    final icon = '"$exe",0';
+    final commands = <List<String>>[
+      // 先迁移清理旧的错误菜单，避免 Explorer 同时显示两套子命令。
+      ['delete', _regLegacySelf, '/f'],
+      ['delete', _regLegacyPick, '/f'],
+      ['delete', _regLegacyCmd, '/f'],
+      ['delete', _regParent, '/ve', '/f'],
+      // 父级用 MUIVerb 命名；ExtendedSubCommandsKey\\Shell 下才定义静态子命令。
+      [
+        'add',
+        _regParent,
+        '/v',
+        'MUIVerb',
+        '/t',
+        'REG_SZ',
+        '/d',
+        '发送到 Anysend',
+        '/f',
+      ],
+      ['add', _regParent, '/v', 'Icon', '/t', 'REG_SZ', '/d', icon, '/f'],
+      ['add', _regSelf, '/v', 'MUIVerb', '/t', 'REG_SZ', '/d', '发送给自己', '/f'],
+      ['add', _regSelf, '/v', 'Icon', '/t', 'REG_SZ', '/d', icon, '/f'],
+      [
+        'add',
+        _regSelfCmd,
+        '/ve',
+        '/t',
+        'REG_SZ',
+        '/d',
+        '"$exe" $argSelf "%1"',
+        '/f',
+      ],
+      ['add', _regPick, '/v', 'MUIVerb', '/t', 'REG_SZ', '/d', '发送给…', '/f'],
+      ['add', _regPick, '/v', 'Icon', '/t', 'REG_SZ', '/d', icon, '/f'],
+      [
+        'add',
+        _regPickCmd,
+        '/ve',
+        '/t',
+        'REG_SZ',
+        '/d',
+        '"$exe" $argPick "%1"',
+        '/f',
+      ],
+    ];
+    return commands.map(List<String>.unmodifiable).toList(growable: false);
+  }
+
   static Future<bool> isRegistered() async {
     if (!Platform.isWindows) return false;
-    final res = await Process.run('reg', ['query', _regSelfCmd]);
-    return res.exitCode == 0;
+    for (final args in requiredContextMenuRegistryQueries()) {
+      final res = await Process.run('reg', args);
+      if (res.exitCode != 0) return false;
+    }
+    for (final args in obsoleteContextMenuRegistryQueries()) {
+      final res = await Process.run('reg', args);
+      if (res.exitCode == 0) return false;
+    }
+    return true;
   }
 
   static Future<void> _reg(List<String> args) async {
@@ -209,82 +289,12 @@ class WindowsIntegrationService {
   static Future<void> registerContextMenu() async {
     if (!Platform.isWindows) return;
     final exe = Platform.resolvedExecutable;
-    final icon = '"$exe",0';
 
-    // 1) 父项只有标签与图标、没有 command -> 资源管理器渲染为二级子菜单
-    await _reg([
-      'add',
-      _regParent,
-      '/ve',
-      '/t',
-      'REG_SZ',
-      '/d',
-      '发送到 Anysend',
-      '/f',
-    ]);
-    await _reg([
-      'add',
-      _regParent,
-      '/v',
-      'Icon',
-      '/t',
-      'REG_SZ',
-      '/d',
-      icon,
-      '/f',
-    ]);
-    // 清掉旧的单层命令，避免父项变成可直接点击的叶子项
-    await _reg(['delete', _regLegacyCmd, '/f']);
+    for (final args in contextMenuRegistryCommands(exe)) {
+      await _reg(args);
+    }
 
-    // 2) 子项：发送给自己（不弹选择框）
-    await _reg(['add', _regSelf, '/ve', '/t', 'REG_SZ', '/d', '发送给自己', '/f']);
-    await _reg([
-      'add',
-      _regSelf,
-      '/v',
-      'Icon',
-      '/t',
-      'REG_SZ',
-      '/d',
-      icon,
-      '/f',
-    ]);
-    await _reg([
-      'add',
-      _regSelfCmd,
-      '/ve',
-      '/t',
-      'REG_SZ',
-      '/d',
-      '"$exe" $argSelf "%1"',
-      '/f',
-    ]);
-
-    // 3) 子项：发送给…（弹联系人选择窗）
-    await _reg(['add', _regPick, '/ve', '/t', 'REG_SZ', '/d', '发送给…', '/f']);
-    await _reg([
-      'add',
-      _regPick,
-      '/v',
-      'Icon',
-      '/t',
-      'REG_SZ',
-      '/d',
-      icon,
-      '/f',
-    ]);
-    await _reg([
-      'add',
-      _regPickCmd,
-      '/ve',
-      '/t',
-      'REG_SZ',
-      '/d',
-      '"$exe" $argPick "%1"',
-      '/f',
-    ]);
-
-    // 4) 「发送到」目录同样做成二级：SendTo\Anysend\ 下放两个快捷方式
+    // 4) 「发送到」目录同样做成二级：SendTo\\Anysend\\ 下放两个快捷方式
     final escapedExe = exe.replaceAll("'", "''");
     const psTemplate = r'''
 $ws = New-Object -ComObject WScript.Shell

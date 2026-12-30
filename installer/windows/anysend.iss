@@ -78,16 +78,21 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Anysend"; Flags: dontcreatekey uninsdeletevalue
 
 [Registry]
-; 经典右键二级子菜单（HKCU，无需管理员；与应用内 registerContextMenu 一致）
-Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend"; ValueType: string; ValueName: ""; ValueData: "发送到 Anysend"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#MyAppExeName},0"
-Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\SendSelf"; ValueType: string; ValueName: ""; ValueData: "发送给自己"
-Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\SendSelf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --send-self ""%1"""
-Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\SendPick"; ValueType: string; ValueName: ""; ValueData: "发送给…"
-Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\SendPick"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#MyAppExeName},0"
-Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\SendPick\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --send-pick ""%1"""
-; 清掉旧版单层命令，避免父项变成可直接点击的叶子项
+; 按微软 ExtendedSubCommandsKey 结构注册静态级联菜单（HKCU，无需管理员权限）。
+; 迁移/清理此前错误的直接子键及单层命令，防止新旧菜单重复出现。
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\SendSelf"; ValueType: none; Flags: deletekey
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\SendPick"; ValueType: none; Flags: deletekey
 Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\command"; ValueType: none; Flags: deletekey
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend"; ValueType: none; ValueName: ""; Flags: deletevalue
+; 父级以 MUIVerb 显示名称；ExtendedSubCommandsKey\Shell 下定义两个 verb。
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend"; ValueType: string; ValueName: "MUIVerb"; ValueData: "发送到 Anysend"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\ExtendedSubCommandsKey\Shell\SendSelf"; ValueType: string; ValueName: "MUIVerb"; ValueData: "发送给自己"
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\ExtendedSubCommandsKey\Shell\SendSelf"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\ExtendedSubCommandsKey\Shell\SendSelf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --send-self ""%1"""
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\ExtendedSubCommandsKey\Shell\SendPick"; ValueType: string; ValueName: "MUIVerb"; ValueData: "发送给…"
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\ExtendedSubCommandsKey\Shell\SendPick"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\ExtendedSubCommandsKey\Shell\SendPick\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --send-pick ""%1"""
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\data"
