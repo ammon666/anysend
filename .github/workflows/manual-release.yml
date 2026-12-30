@@ -1,0 +1,332 @@
+name: Manual Client Release
+run-name: Publish AnySend clients (${{ github.sha }})
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: manual-client-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout the dispatched commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Android SDK tools for APK verification
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        run: sdkmanager --install "build-tools;35.0.0"
+
+      - name: Resolve version and matching build runs
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Run this release workflow from the main branch."
+            exit 1
+          fi
+
+          version_spec="$(grep -m1 '^version:' client/pubspec.yaml | sed -E 's/^version:[[:space:]]*//')"
+          if [[ ! "$version_spec" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)$ ]]; then
+            echo "::error::Cannot parse client/pubspec.yaml version: $version_spec"
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          build="${BASH_REMATCH[2]}"
+          tag="v${version}"
+          grep -Fxq "const String kAppVersion = '$version';" client/lib/version.dart
+          grep -Fxq "const int kAppBuild = $build;" client/lib/version.dart
+
+          get_run_info() {
+            local workflow="$1"
+            local runs_json
+            runs_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?branch=main&head_sha=${GITHUB_SHA}&per_page=100")"
+            local successful_id active_count completed_count
+            successful_id="$(jq -r --arg sha "$GITHUB_SHA" '
+              [.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .status == "completed" and .conclusion == "success")]
+              | sort_by(.created_at) | last | .id // empty
+            ' <<< "$runs_json")"
+            active_count="$(jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .status != "completed")] | length' <<< "$runs_json")"
+            completed_count="$(jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .status == "completed")] | length' <<< "$runs_json")"
+            printf '%s|%s|%s' "$successful_id" "$active_count" "$completed_count"
+          }
+
+          windows_run_id=""
+          android_run_id=""
+          for attempt in $(seq 1 40); do
+            windows_info="$(get_run_info build-client-windows.yml)"
+            android_info="$(get_run_info build-client-android.yml)"
+            windows_run_id="${windows_info%%|*}"
+            windows_rest="${windows_info#*|}"
+            windows_active="${windows_rest%%|*}"
+            windows_completed="${windows_rest#*|}"
+            android_run_id="${android_info%%|*}"
+            android_rest="${android_info#*|}"
+            android_active="${android_rest%%|*}"
+            android_completed="${android_rest#*|}"
+
+            if [[ -n "$windows_run_id" && -n "$android_run_id" ]]; then
+              break
+            fi
+            if [[ -z "$windows_run_id" && "$windows_active" == "0" && "$windows_completed" != "0" ]]; then
+              echo "::error::No successful Windows build exists for commit $GITHUB_SHA."
+              exit 1
+            fi
+            if [[ -z "$android_run_id" && "$android_active" == "0" && "$android_completed" != "0" ]]; then
+              echo "::error::No successful Android build exists for commit $GITHUB_SHA."
+              exit 1
+            fi
+            if [[ "$attempt" == "40" ]]; then
+              echo "::error::Timed out waiting for successful Windows and Android builds for commit $GITHUB_SHA."
+              exit 1
+            fi
+            echo "Waiting for successful builds for $GITHUB_SHA (attempt $attempt/40)."
+            sleep 30
+          done
+
+          has_artifact() {
+            local run_id="$1"
+            local artifact_name="$2"
+            local artifacts_json
+            artifacts_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100")"
+            jq -e --arg name "$artifact_name" --arg sha "$GITHUB_SHA" '
+              any(.artifacts[]; .name == $name and .expired == false and .workflow_run.head_sha == $sha)
+            ' <<< "$artifacts_json" >/dev/null
+          }
+
+          has_artifact "$windows_run_id" anysend-windows-x64 || {
+            echo "::error::The current-commit Windows portable artifact is missing or expired."
+            exit 1
+          }
+          has_artifact "$windows_run_id" anysend-windows-setup || {
+            echo "::error::The current-commit Windows setup artifact is missing or expired."
+            exit 1
+          }
+          has_artifact "$android_run_id" anysend-android-apk || {
+            echo "::error::The current-commit Android APK artifact is missing or expired."
+            exit 1
+          }
+
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists. Bump the client version before publishing again."
+            exit 1
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+            echo "::error::Git tag $tag already exists without a new release. Resolve it before publishing."
+            exit 1
+          fi
+
+          {
+            echo "version=$version"
+            echo "build=$build"
+            echo "tag=$tag"
+            echo "windows_run_id=$windows_run_id"
+            echo "android_run_id=$android_run_id"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download matching Windows portable build
+        uses: actions/download-artifact@v4
+        with:
+          name: anysend-windows-x64
+          path: artifacts/windows-portable
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.target.outputs.windows_run_id }}
+
+      - name: Download matching Windows setup build
+        uses: actions/download-artifact@v4
+        with:
+          name: anysend-windows-setup
+          path: artifacts/windows-setup
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.target.outputs.windows_run_id }}
+
+      - name: Download matching Android build
+        uses: actions/download-artifact@v4
+        with:
+          name: anysend-android-apk
+          path: artifacts/android
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.target.outputs.android_run_id }}
+
+      - name: Verify build assets and prepare release files
+        env:
+          VERSION: ${{ steps.target.outputs.version }}
+          BUILD: ${{ steps.target.outputs.build }}
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk_name="anysend-android-${VERSION}+${BUILD}.apk"
+          setup_name="anysend-setup-${VERSION}+${BUILD}.exe"
+          portable_name="anysend-windows-x64.zip"
+          apk="artifacts/android/${apk_name}"
+          setup="artifacts/windows-setup/${setup_name}"
+          portable="artifacts/windows-portable/${portable_name}"
+          android_checksums="artifacts/android/android-checksums.json"
+          windows_checksums="artifacts/windows-setup/windows-checksums.json"
+
+          for file in "$apk" "$setup" "$portable" "$android_checksums" "$windows_checksums"; do
+            if [[ ! -s "$file" ]]; then
+              echo "::error::Missing or empty expected release file: $file"
+              find artifacts -maxdepth 3 -type f -print || true
+              exit 1
+            fi
+          done
+
+          unzip -t "$portable" >/dev/null
+          unzip -Z1 "$portable" | grep -Eq '(^|/)anysend_client\.exe$'
+          file "$setup" | grep -Eq 'PE32|MS Windows'
+
+          expected_windows="$(jq -er --arg file "$setup_name" '.[$file] | select(type == "string")' "$windows_checksums")"
+          actual_windows="$(sha256sum -- "$setup" | awk '{print $1}')"
+          if [[ "$actual_windows" != "$expected_windows" ]]; then
+            echo "::error::Windows installer SHA-256 does not match windows-checksums.json."
+            exit 1
+          fi
+
+          expected_android="$(jq -er --arg file "$apk_name" '.[$file] | select(type == "string")' "$android_checksums")"
+          actual_android="$(sha256sum -- "$apk" | awk '{print $1}')"
+          if [[ "$actual_android" != "$expected_android" ]]; then
+            echo "::error::Android APK SHA-256 does not match android-checksums.json."
+            exit 1
+          fi
+
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          "$apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/apk-signature.txt"
+          grep -Fq "name='com.anysend.anysend_client'" < <("$aapt" dump badging "$apk")
+          apk_metadata="$("$aapt" dump badging "$apk")"
+          grep -Fq "versionCode='${BUILD}'" <<< "$apk_metadata"
+          grep -Fq "versionName='${VERSION}'" <<< "$apk_metadata"
+
+          mkdir -p release-assets
+          cp -- "$apk" "$setup" "$portable" "$android_checksums" "$windows_checksums" release-assets/
+          (
+            cd release-assets
+            sha256sum -- "$apk_name" "$setup_name" "$portable_name" > SHA256SUMS.txt
+          )
+          echo "Verified signed APK, Windows installer, portable ZIP, and platform checksums for ${VERSION}+${BUILD}."
+
+      - name: Create and publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.target.outputs.version }}
+          BUILD: ${{ steps.target.outputs.build }}
+          TAG: ${{ steps.target.outputs.tag }}
+          WINDOWS_RUN_ID: ${{ steps.target.outputs.windows_run_id }}
+          ANDROID_RUN_ID: ${{ steps.target.outputs.android_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk_name="anysend-android-${VERSION}+${BUILD}.apk"
+          setup_name="anysend-setup-${VERSION}+${BUILD}.exe"
+          portable_name="anysend-windows-x64.zip"
+          expected_names="$(printf '%s\n' "$apk_name" "$setup_name" "$portable_name" android-checksums.json windows-checksums.json SHA256SUMS.txt | sort)"
+          created_release=0
+          published=0
+
+          cleanup_on_failure() {
+            status=$?
+            if [[ "$status" -ne 0 && "$created_release" == "1" && "$published" == "0" ]]; then
+              existing="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" 2>/dev/null || true)"
+              if [[ -n "$existing" && "$(jq -r '.draft' <<< "$existing")" == "true" ]]; then
+                release_id="$(jq -r '.id' <<< "$existing")"
+                gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${release_id}" >/dev/null 2>&1 || true
+                ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>/dev/null || true)"
+                ref_type="$(jq -r '.object.type // empty' <<< "$ref_json" 2>/dev/null || true)"
+                ref_sha="$(jq -r '.object.sha // empty' <<< "$ref_json" 2>/dev/null || true)"
+                if [[ "$ref_type" == "tag" && -n "$ref_sha" ]]; then
+                  ref_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${ref_sha}" --jq '.object.sha' 2>/dev/null || true)"
+                fi
+                if [[ "$ref_sha" == "$GITHUB_SHA" ]]; then
+                  gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" >/dev/null 2>&1 || true
+                fi
+              fi
+            fi
+            return "$status"
+          }
+          trap cleanup_on_failure EXIT
+
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          AnySend ${VERSION} (build ${BUILD})
+
+          This release includes the Windows shell cascade-menu registration fix and the Android/Windows client builds.
+
+          Source commit: ${GITHUB_SHA}
+          Both platform artifacts were selected from successful build runs for this exact commit.
+          The Android APK signature and platform SHA-256 checksums were verified before publication.
+          EOF
+
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+            --title "AnySend ${VERSION}" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+          created_release=1
+
+          assets=(
+            "release-assets/${apk_name}"
+            "release-assets/${setup_name}"
+            "release-assets/${portable_name}"
+            release-assets/android-checksums.json
+            release-assets/windows-checksums.json
+            release-assets/SHA256SUMS.txt
+          )
+          gh release upload "$TAG" "${assets[@]}"
+
+          release_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")"
+          release_id="$(jq -r '.id' <<< "$release_json")"
+          actual_names="$(jq -r '.assets[].name' <<< "$release_json" | sort)"
+          if [[ "$actual_names" != "$expected_names" ]]; then
+            echo "::error::Release asset list does not match the verified set."
+            printf 'Expected:\n%s\nActual:\n%s\n' "$expected_names" "$actual_names"
+            exit 1
+          fi
+          jq -e 'all(.assets[]; .state == "uploaded" and .size > 0)' <<< "$release_json" >/dev/null
+
+          tag_ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}")"
+          tag_type="$(jq -r '.object.type' <<< "$tag_ref")"
+          target_sha="$(jq -r '.object.sha' <<< "$tag_ref")"
+          if [[ "$tag_type" == "tag" ]]; then
+            target_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${target_sha}" --jq '.object.sha')"
+          fi
+          if [[ "$target_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Release tag does not point to the dispatched commit."
+            exit 1
+          fi
+
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" \
+            -F draft=false -F make_latest=true >/dev/null
+          published=1
+          final_release="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}")"
+          if [[ "$(jq -r '.draft' <<< "$final_release")" != "false" ]]; then
+            echo "::error::GitHub did not confirm publication of release ${TAG}."
+            exit 1
+          fi
+          release_url="$(jq -r '.html_url' <<< "$final_release")"
+          echo "Published ${TAG}: ${release_url}"
+          {
+            echo "## Published AnySend ${VERSION} (build ${BUILD})"
+            echo
+            echo "- Release: ${release_url}"
+            echo "- Source commit: ${GITHUB_SHA}"
+            echo "- Windows build: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${WINDOWS_RUN_ID}"
+            echo "- Android build: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${ANDROID_RUN_ID}"
+            echo "- Assets: signed Android APK, Windows setup EXE, portable ZIP, platform checksums, and SHA256SUMS.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
