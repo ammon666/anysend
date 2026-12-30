@@ -127,32 +127,32 @@ class WindowsIntegrationService {
         p.join(Platform.environment['USERPROFILE']!, 'Desktop'),
     ];
     final ps = [
-      "\\$dirs = @(${dirs.map((d) => "'${d.replaceAll("'", "''")}'").join(',')})",
-      "foreach (\\$d in \\$dirs) { if (Test-Path \\$d) { \\$list += \\$d } }",
-      "\\$wsh = New-Object -ComObject WScript.Shell",
-      "\\$exe = '${exe.replaceAll("'", "''")}'",
-      "\\$exeDir = '${exeDir.replaceAll("'", "''")}'",
-      "\\$fixed = 0",
-      "foreach (\\$d in \\$list) {",
-      "  Get-ChildItem \\$d -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { \\$_.BaseName -like '*Anysend*' } | ForEach-Object {",
+      "\$dirs = @(${dirs.map((d) => "'${d.replaceAll("'", "''")}'").join(',')})",
+      "foreach (\$d in \$dirs) { if (Test-Path \$d) { \$list += \$d } }",
+      "\$wsh = New-Object -ComObject WScript.Shell",
+      "\$exe = '${exe.replaceAll("'", "''")}'",
+      "\$exeDir = '${exeDir.replaceAll("'", "''")}'",
+      "\$fixed = 0",
+      "foreach (\$d in \$list) {",
+      "  Get-ChildItem \$d -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { \$_.BaseName -like '*Anysend*' } | ForEach-Object {",
       "    try {",
-      "      \\$s = \\$wsh.CreateShortcut(\\$_.FullName)",
-      "      \\$t = \\$s.TargetPath",
-      "      if (\\$t -and \\$t -ne \\$exe) {",
-      "        \\$tExists = Test-Path \\$t",
-      "        \\$tName = [System.IO.Path]::GetFileName(\\$t).ToLower()",
-      "        if (-not \\$tExists -or \\$tName -eq 'anysend_client.exe') {",
-      "          \\$s.TargetPath = \\$exe",
-      "          \\$s.IconLocation = \\$exe + ',0'",
-      "          \\$s.WorkingDirectory = \\$exeDir",
-      "          \\$s.Save()",
-      "          \\$fixed++",
+      "      \$s = \$wsh.CreateShortcut(\$_.FullName)",
+      "      \$t = \$s.TargetPath",
+      "      if (\$t -and \$t -ne \$exe) {",
+      "        \$tExists = Test-Path \$t",
+      "        \$tName = [System.IO.Path]::GetFileName(\$t).ToLower()",
+      "        if (-not \$tExists -or \$tName -eq 'anysend_client.exe') {",
+      "          \$s.TargetPath = \$exe",
+      "          \$s.IconLocation = \$exe + ',0'",
+      "          \$s.WorkingDirectory = \$exeDir",
+      "          \$s.Save()",
+      "          \$fixed++",
       "        }",
       "      }",
       "    } catch {}",
       "  }",
       "}",
-      "Write-Output \\$fixed",
+      "Write-Output \$fixed",
     ].join("; ");
     try {
       final res = await Process.run('powershell', [
@@ -164,7 +164,7 @@ class WindowsIntegrationService {
       ]);
       debugPrint('fixStaleShortcuts fixed=${(res.stdout as String).trim()}');
     } catch (e) {
-      debugPrint('fixStaleShortcuts failed: \\$e');
+      debugPrint('fixStaleShortcuts failed: \$e');
     }
   }
 
@@ -227,7 +227,7 @@ class WindowsIntegrationService {
       ['delete', _regLegacyPick, '/f'],
       ['delete', _regLegacyCmd, '/f'],
       ['delete', _regParent, '/ve', '/f'],
-      // 父级用 MUIVerb 命名；ExtendedSubCommandsKey\\Shell 下才定义静态子命令。
+      // 父级用 MUIVerb 命名；ExtendedSubCommandsKey\Shell 下才定义静态子命令。
       [
         'add',
         _regParent,
@@ -294,7 +294,7 @@ class WindowsIntegrationService {
       await _reg(args);
     }
 
-    // 4) 「发送到」目录同样做成二级：SendTo\\Anysend\\ 下放两个快捷方式
+    // 4) 「发送到」目录同样做成二级：SendTo\Anysend\ 下放两个快捷方式
     final escapedExe = exe.replaceAll("'", "''");
     const psTemplate = r'''
 $ws = New-Object -ComObject WScript.Shell
