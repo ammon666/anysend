@@ -11,6 +11,7 @@ on:
       - 'installer/**'
       - '.github/workflows/build-client-windows.yml'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: write

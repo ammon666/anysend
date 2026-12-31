@@ -13,9 +13,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build: ${{ steps.meta.outputs.build }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - name: Checkout the dispatched commit
         uses: actions/checkout@v4
@@ -23,17 +26,8 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Set up Android SDK tools for APK verification
-        uses: android-actions/setup-android@v3
-        with:
-          # The legacy `tools` SDK package no longer exists; platform-tools is sufficient here.
-          packages: platform-tools
-
-      - name: Install Android build tools
-        run: sdkmanager --install "build-tools;35.0.0"
-
-      - name: Resolve version and matching build runs
-        id: target
+      - name: Validate version and release slot
+        id: meta
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -41,6 +35,10 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
             echo "::error::Run this release workflow from the main branch."
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::error::Checked-out commit does not match the workflow dispatch commit."
             exit 1
           fi
 
@@ -52,85 +50,34 @@ jobs:
           version="${BASH_REMATCH[1]}"
           build="${BASH_REMATCH[2]}"
           tag="v${version}"
-          grep -Fxq "const String kAppVersion = '$version';" client/lib/version.dart
-          grep -Fxq "const int kAppBuild = $build;" client/lib/version.dart
 
-          get_run_info() {
-            local workflow="$1"
-            local runs_json
-            runs_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?branch=main&head_sha=${GITHUB_SHA}&per_page=100")"
-            local successful_id active_count completed_count
-            successful_id="$(jq -r --arg sha "$GITHUB_SHA" '
-              [.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .status == "completed" and .conclusion == "success")]
-              | sort_by(.created_at) | last | .id // empty
-            ' <<< "$runs_json")"
-            active_count="$(jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .status != "completed")] | length' <<< "$runs_json")"
-            completed_count="$(jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .status == "completed")] | length' <<< "$runs_json")"
-            printf '%s|%s|%s' "$successful_id" "$active_count" "$completed_count"
-          }
-
-          windows_run_id=""
-          android_run_id=""
-          for attempt in $(seq 1 40); do
-            windows_info="$(get_run_info build-client-windows.yml)"
-            android_info="$(get_run_info build-client-android.yml)"
-            windows_run_id="${windows_info%%|*}"
-            windows_rest="${windows_info#*|}"
-            windows_active="${windows_rest%%|*}"
-            windows_completed="${windows_rest#*|}"
-            android_run_id="${android_info%%|*}"
-            android_rest="${android_info#*|}"
-            android_active="${android_rest%%|*}"
-            android_completed="${android_rest#*|}"
-
-            if [[ -n "$windows_run_id" && -n "$android_run_id" ]]; then
-              break
-            fi
-            if [[ -z "$windows_run_id" && "$windows_active" == "0" && "$windows_completed" != "0" ]]; then
-              echo "::error::No successful Windows build exists for commit $GITHUB_SHA."
-              exit 1
-            fi
-            if [[ -z "$android_run_id" && "$android_active" == "0" && "$android_completed" != "0" ]]; then
-              echo "::error::No successful Android build exists for commit $GITHUB_SHA."
-              exit 1
-            fi
-            if [[ "$attempt" == "40" ]]; then
-              echo "::error::Timed out waiting for successful Windows and Android builds for commit $GITHUB_SHA."
-              exit 1
-            fi
-            echo "Waiting for successful builds for $GITHUB_SHA (attempt $attempt/40)."
-            sleep 30
-          done
-
-          has_artifact() {
-            local run_id="$1"
-            local artifact_name="$2"
-            local artifacts_json
-            artifacts_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100")"
-            jq -e --arg name "$artifact_name" --arg sha "$GITHUB_SHA" '
-              any(.artifacts[]; .name == $name and .expired == false and .workflow_run.head_sha == $sha)
-            ' <<< "$artifacts_json" >/dev/null
-          }
-
-          has_artifact "$windows_run_id" anysend-windows-x64 || {
-            echo "::error::The current-commit Windows portable artifact is missing or expired."
+          if ! grep -Fxq "const String kAppVersion = '$version';" client/lib/version.dart; then
+            echo "::error::client/lib/version.dart kAppVersion does not match pubspec."
             exit 1
-          }
-          has_artifact "$windows_run_id" anysend-windows-setup || {
-            echo "::error::The current-commit Windows setup artifact is missing or expired."
+          fi
+          if ! grep -Fxq "const int kAppBuild = $build;" client/lib/version.dart; then
+            echo "::error::client/lib/version.dart kAppBuild does not match pubspec."
             exit 1
-          }
-          has_artifact "$android_run_id" anysend-android-apk || {
-            echo "::error::The current-commit Android APK artifact is missing or expired."
+          fi
+          if ! grep -Eq 'versionCode[[:space:]]*=[[:space:]]*flutter\.versionCode' client/android/app/build.gradle.kts; then
+            echo "::error::Android build.gradle.kts does not derive versionCode from Flutter/pubspec."
             exit 1
-          }
+          fi
+          if ! grep -Eq 'versionName[[:space:]]*=[[:space:]]*flutter\.versionName' client/android/app/build.gradle.kts; then
+            echo "::error::Android build.gradle.kts does not derive versionName from Flutter/pubspec."
+            exit 1
+          fi
+          if ! grep -Fq 'OutputBaseFilename=anysend-setup-{#AppVersion}+{#AppBuild}' installer/windows/anysend.iss; then
+            echo "::error::Windows installer output filename does not include AppVersion and AppBuild."
+            exit 1
+          fi
 
           if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" >/dev/null 2>&1; then
-            echo "::error::Release $tag already exists. Bump the client version before publishing again."
+            echo "::error::Release ${tag} already exists. Bump the client version before publishing again."
             exit 1
           fi
           if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
-            echo "::error::Git tag $tag already exists without a new release. Resolve it before publishing."
+            echo "::error::Git tag ${tag} already exists. Resolve it before publishing."
             exit 1
           fi
 
@@ -138,41 +85,59 @@ jobs:
             echo "version=$version"
             echo "build=$build"
             echo "tag=$tag"
-            echo "windows_run_id=$windows_run_id"
-            echo "android_run_id=$android_run_id"
           } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release preflight"
+            echo
+            echo "- Version: \`${version}+${build}\`"
+            echo "- Tag: \`${tag}\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Download matching Windows portable build
+  build-windows:
+    needs: prepare
+    uses: ./.github/workflows/build-client-windows.yml
+
+  build-android:
+    needs: prepare
+    uses: ./.github/workflows/build-client-android.yml
+    secrets: inherit
+
+  release:
+    needs: [prepare, build-windows, build-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download Windows portable build
         uses: actions/download-artifact@v4
         with:
           name: anysend-windows-x64
           path: artifacts/windows-portable
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ steps.target.outputs.windows_run_id }}
 
-      - name: Download matching Windows setup build
+      - name: Download Windows setup build
         uses: actions/download-artifact@v4
         with:
           name: anysend-windows-setup
           path: artifacts/windows-setup
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ steps.target.outputs.windows_run_id }}
 
-      - name: Download matching Android build
+      - name: Download Android build
         uses: actions/download-artifact@v4
         with:
           name: anysend-android-apk
           path: artifacts/android
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ steps.target.outputs.android_run_id }}
+
+      - name: Set up Android SDK tools for APK verification
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android build tools
+        run: sdkmanager --install "build-tools;35.0.0"
 
       - name: Verify build assets and prepare release files
         env:
-          VERSION: ${{ steps.target.outputs.version }}
-          BUILD: ${{ steps.target.outputs.build }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD: ${{ needs.prepare.outputs.build }}
         shell: bash
         run: |
           set -euo pipefail
@@ -213,9 +178,14 @@ jobs:
 
           apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
-          "$apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/apk-signature.txt"
-          grep -Fq "name='com.anysend.anysend_client'" < <("$aapt" dump badging "$apk")
+          apk_signature="$RUNNER_TEMP/apk-signature.txt"
+          "$apksigner" verify --verbose --print-certs "$apk" > "$apk_signature"
+          if grep -Fq 'CN=Android Debug' "$apk_signature"; then
+            echo "::error::APK is signed with the Android debug certificate; refusing to publish."
+            exit 1
+          fi
           apk_metadata="$("$aapt" dump badging "$apk")"
+          grep -Fq "package: name='com.anysend.anysend_client'" <<< "$apk_metadata"
           grep -Fq "versionCode='${BUILD}'" <<< "$apk_metadata"
           grep -Fq "versionName='${VERSION}'" <<< "$apk_metadata"
 
@@ -230,11 +200,9 @@ jobs:
       - name: Create and publish verified release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.target.outputs.version }}
-          BUILD: ${{ steps.target.outputs.build }}
-          TAG: ${{ steps.target.outputs.tag }}
-          WINDOWS_RUN_ID: ${{ steps.target.outputs.windows_run_id }}
-          ANDROID_RUN_ID: ${{ steps.target.outputs.android_run_id }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD: ${{ needs.prepare.outputs.build }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
@@ -267,14 +235,22 @@ jobs:
           }
           trap cleanup_on_failure EXIT
 
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Release ${TAG} already exists; refusing to publish a duplicate."
+            exit 1
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Git tag ${TAG} already exists; refusing to overwrite it."
+            exit 1
+          fi
+
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           AnySend ${VERSION} (build ${BUILD})
 
-          This release includes the Windows shell cascade-menu registration fix and the Android/Windows client builds.
-
           Source commit: ${GITHUB_SHA}
-          Both platform artifacts were selected from successful build runs for this exact commit.
-          The Android APK signature and platform SHA-256 checksums were verified before publication.
+
+          Windows and Android clients were built from this exact commit by this run, after the version was verified.
+          Assets include the signed Android APK, the Windows per-user installer, the Windows portable ZIP, platform checksum files, and SHA256SUMS.txt.
           EOF
 
           gh release create "$TAG" --draft --target "$GITHUB_SHA" \
@@ -328,7 +304,6 @@ jobs:
             echo
             echo "- Release: ${release_url}"
             echo "- Source commit: ${GITHUB_SHA}"
-            echo "- Windows build: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${WINDOWS_RUN_ID}"
-            echo "- Android build: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${ANDROID_RUN_ID}"
             echo "- Assets: signed Android APK, Windows setup EXE, portable ZIP, platform checksums, and SHA256SUMS.txt"
+            echo "- Both platforms were built in this run from the same commit using the reusable build workflows."
           } >> "$GITHUB_STEP_SUMMARY"
