@@ -5,11 +5,13 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../version.dart';
 import 'storage_service.dart';
+import 'system_proxy.dart';
 
 /// GitHub Releases 仓库（更新产物只放 GitHub，不放 VPS）
 const String kUpdateRepo = 'ammon666/anysend';
@@ -71,11 +73,36 @@ class UpdateInfo {
 /// 双端自动更新：读 GitHub Releases → 下载产物（可加镜像前缀）→ 校验 → 安装
 class UpdateService extends ChangeNotifier {
   UpdateService({http.Client? client, StorageService? storage})
-    : _client = client ?? http.Client(),
+    : _injectedClient = client,
       _storage = storage ?? StorageService();
 
-  final http.Client _client;
+  final http.Client? _injectedClient;
   final StorageService _storage;
+
+  http.Client? _client;
+  String _proxySignature = '';
+
+  /// 每次网络操作前刷新系统代理：Windows 上用户可能刚打开/关闭代理，
+  /// 而 Dart HttpClient 默认不会走 Windows 系统代理（仅认环境变量）。
+  /// 配置未变化时复用同一个 client，保持连接复用。
+  http.Client _resolveClient() {
+    final injected = _injectedClient;
+    if (injected != null) return injected;
+    final proxy = SystemProxyConfig.read();
+    final signature = proxy.signature;
+    if (_client == null || signature != _proxySignature) {
+      _client?.close();
+      final io = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+      if (proxy.enabled) {
+        io.findProxy = proxy.findProxy;
+      } else {
+        io.findProxy = HttpClient.findProxyFromEnvironment;
+      }
+      _client = IOClient(io);
+      _proxySignature = signature;
+    }
+    return _client!;
+  }
 
   static const Duration _startupGap = Duration(hours: 12);
 
@@ -150,7 +177,8 @@ class UpdateService extends ChangeNotifier {
       notifyListeners();
     }
     try {
-      final resp = await _client
+      final client = _resolveClient();
+      final resp = await client
           .get(_latestReleaseUri, headers: _apiHeaders)
           .timeout(const Duration(seconds: 20));
       if (resp.statusCode != 200) {
@@ -257,10 +285,12 @@ class UpdateService extends ChangeNotifier {
     totalBytes = info.size;
     notifyListeners();
     try {
+      final client = _resolveClient();
       final dir = await _downloadDir();
       final finalPath = p.join(dir.path, info.fileName);
       final partPath = '$finalPath.part';
-      final expected = info.sha256 ?? await _fetchExpectedSha(info.fileName);
+      final expected =
+          info.sha256 ?? await _fetchExpectedSha(client, info.fileName);
       final file = File(partPath);
       if (await file.exists()) await file.delete();
       final sink = file.openWrite();
@@ -270,7 +300,7 @@ class UpdateService extends ChangeNotifier {
           Uri.parse(applyMirror(info.downloadUrl)),
         );
         req.headers['User-Agent'] = 'anysend-client';
-        final stream = await _client
+        final stream = await client
             .send(req)
             .timeout(const Duration(seconds: 30));
         if (stream.statusCode != 200) {
@@ -310,12 +340,12 @@ class UpdateService extends ChangeNotifier {
     }
   }
 
-  Future<String?> _fetchExpectedSha(String fileName) async {
+  Future<String?> _fetchExpectedSha(http.Client client, String fileName) async {
     final assetName = Platform.isAndroid
         ? 'android-checksums.json'
         : 'windows-checksums.json';
     try {
-      final resp = await _client
+      final resp = await client
           .get(
             Uri.parse(
               'https://api.github.com/repos/$kUpdateRepo/releases/latest',
@@ -330,7 +360,7 @@ class UpdateService extends ChangeNotifier {
         if ((a['name'] as String? ?? '') != assetName) continue;
         final raw = a['browser_download_url'] as String?;
         if (raw == null) return null;
-        final f = await _client
+        final f = await client
             .get(Uri.parse(applyMirror(raw)), headers: _apiHeaders)
             .timeout(const Duration(seconds: 15));
         if (f.statusCode != 200) return null;
@@ -451,7 +481,10 @@ class UpdateService extends ChangeNotifier {
 
   @override
   void dispose() {
-    if (!_downloading) _client.close();
+    if (!_downloading) {
+      _client?.close();
+      _injectedClient?.close();
+    }
     super.dispose();
   }
 }

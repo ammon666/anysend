@@ -304,6 +304,7 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
       await tray.trayManager.setToolTip('Anysend');
       await _syncTrayMenu();
       _trayReady = true;
+      unawaited(_refreshTrayVisual());
     } catch (e) {
       debugPrint('tray init failed: $e');
     }
@@ -455,7 +456,6 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
 
   /// App 是否在前台（前台时不再弹系统通知，回前台时清空旧通知）
   bool appForeground = true;
-  bool _badgeActive = false;
 
   /// 窗口重新回到前台时的回调（controller 借此把当前会话立即标记已读）
   void Function()? onWindowFocused;
@@ -503,9 +503,19 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   void syncUnreadBadge(int total) {
     final safe = total < 0 ? 0 : total;
     if (_isDesktopWindows) {
-      if (safe == unreadCount && !_badgeActive) return;
-      unreadCount = safe;
-      unawaited(_updateTrayBadge());
+      if (safe != unreadCount) {
+        unreadCount = safe;
+        // 未读清零时立即停掉闪烁；仍有未读则让闪烁按最新数字继续
+        if (safe == 0) {
+          _trayFlashActive = false;
+          _trayFlashOn = false;
+          _trayFlashTimer?.cancel();
+          _trayFlashTimer = null;
+        }
+        _trayVisualGen++;
+      }
+      // 即使数值没变也请求刷新：可能上次同步时托盘尚未就绪
+      unawaited(_refreshTrayVisual());
       return;
     }
     if (_isAndroid) {
@@ -529,56 +539,47 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
   int _hwndCache = 0;
 
   Timer? _trayFlashTimer;
-  String _badgeIconPath = 'assets/tray_icon.ico';
+  bool _trayFlashActive = false;
+  bool _trayFlashOn = false;
 
-  /// 托盘闪烁代次：角标状态刷新时递增，旧闪烁定时器据此自行退出，
-  /// 避免「取消后仍有一拍 setIcon 在途」把托盘图标留成闪烁状态
-  int _flashGen = 0;
+  /// 托盘图标唯一刷新入口的状态：串行渲染 + 代次校验，
+  /// 避免「同步未读为 0 后，旧数字的图标渲染才完成」把蓝底数字重新盖回去。
+  bool _trayRefreshing = false;
+  bool _trayRefreshPending = false;
+  int _trayVisualGen = 0;
+  String _trayAppliedKey = '';
 
   void _stopTrayFlash() {
-    _flashGen++;
-    try {
-      _trayFlashTimer?.cancel();
-      _trayFlashTimer = null;
-      unawaited(tray.trayManager.setIcon(_badgeIconPath));
-    } catch (_) {}
+    if (!_isDesktopWindows) return;
+    final had = _trayFlashActive || _trayFlashTimer != null;
+    _trayFlashActive = false;
+    _trayFlashOn = false;
+    _trayFlashTimer?.cancel();
+    _trayFlashTimer = null;
+    if (had) {
+      _trayVisualGen++;
+      unawaited(_refreshTrayVisual());
+    }
   }
 
   /// 收到新消息：托盘图标红蓝交替闪烁，直到窗口回到前台（用户查看）才停。
-  /// 角标状态刷新或重新闪烁时打断上一轮，以最新状态为准。
+  /// 角标状态刷新时会被打断，以最新未读状态为准。
   Future<void> flashTrayIncoming() async {
     if (!_isDesktopWindows || !_trayReady) return;
-    try {
-      _trayFlashTimer?.cancel();
-      final gen = ++_flashGen;
-      final base = _badgeIconPath;
-      final flashPath = await _writeTrayBadgePngFile(
-        unreadCount < 1 ? 1 : unreadCount,
-        const ui.Color(0xFFDC2626),
-        'anysend_tray_flash.png',
-      );
-      if (flashPath == null) return;
-      var tick = 0;
-      final timer = Timer.periodic(const Duration(milliseconds: 420), (t) async {
-        // 用户回到窗口（已查看）或角标被刷新：停止闪烁并恢复原图标
-        if (_isWindowFocused || gen != _flashGen) {
-          t.cancel();
-          if (gen == _flashGen) {
-            _trayFlashTimer = null;
-            try {
-              await tray.trayManager.setIcon(_badgeIconPath);
-            } catch (_) {}
-          }
-          return;
-        }
-        tick++;
-        final on = tick.isOdd;
-        try {
-          await tray.trayManager.setIcon(on ? flashPath : base);
-        } catch (_) {}
-      });
-      _trayFlashTimer = timer;
-    } catch (_) {}
+    _trayFlashTimer?.cancel();
+    _trayFlashActive = true;
+    _trayFlashOn = true;
+    _trayVisualGen++;
+    unawaited(_refreshTrayVisual());
+    _trayFlashTimer = Timer.periodic(const Duration(milliseconds: 420), (_) {
+      if (_isWindowFocused) {
+        _stopTrayFlash();
+        return;
+      }
+      _trayFlashOn = !_trayFlashOn;
+      _trayVisualGen++;
+      unawaited(_refreshTrayVisual());
+    });
   }
 
   /// 找主窗口句柄：先按窗口类名（不依赖标题，最稳），再按标题候选兜底。
@@ -643,31 +644,68 @@ class PlatformShellService with tray.TrayListener, wm.WindowListener {
     } catch (_) {}
   }
 
-  Future<void> _updateTrayBadge() async {
+  /// 把当前未读/闪烁状态渲染成托盘图标。
+  /// 同一时刻只有一个刷新在跑；任何异步步骤（渲染、写文件、setIcon）
+  /// 完成后都校验代次，过期结果直接丢弃并重跑，保证最终状态与 unreadCount 一致。
+  Future<void> _refreshTrayVisual() async {
     if (!_isDesktopWindows || !_trayReady) return;
+    if (_trayRefreshing) {
+      _trayRefreshPending = true;
+      return;
+    }
+    _trayRefreshing = true;
     try {
-      // 新的角标状态生效前，先停掉进行中的闪烁，避免旧计时器把图标改回去
-      _trayFlashTimer?.cancel();
-      _flashGen++;
-      if (unreadCount <= 0) {
-        _badgeActive = false;
-        _badgeIconPath = 'assets/tray_icon.ico';
-        await tray.trayManager.setIcon(_badgeIconPath);
-        await tray.trayManager.setToolTip('Anysend');
-        return;
+      var again = true;
+      while (again || _trayRefreshPending) {
+        again = false;
+        _trayRefreshPending = false;
+        final gen = _trayVisualGen;
+        final count = unreadCount;
+        final flashing = _trayFlashActive && _trayFlashOn;
+        final showBadge = flashing || count > 0;
+        String iconPath = 'assets/tray_icon.ico';
+        if (showBadge) {
+          final badgeCount = flashing ? (count < 1 ? 1 : count) : count;
+          final path = await _writeTrayBadgePngFile(
+            badgeCount,
+            flashing ? const ui.Color(0xFFDC2626) : const ui.Color(0xFF2563EB),
+            flashing ? 'anysend_tray_flash.png' : 'anysend_tray_badge.png',
+          );
+          if (gen != _trayVisualGen) {
+            again = true;
+            continue;
+          }
+          if (path == null) continue;
+          iconPath = path;
+        } else if (gen != _trayVisualGen) {
+          again = true;
+          continue;
+        }
+
+        final tooltip = count > 0 ? 'Anysend ($count 条未读)' : 'Anysend';
+        final appliedKey = '$iconPath|$tooltip';
+        if (appliedKey == _trayAppliedKey) continue;
+
+        await tray.trayManager.setIcon(iconPath);
+        if (gen != _trayVisualGen) {
+          again = true;
+          continue;
+        }
+        await tray.trayManager.setToolTip(tooltip);
+        if (gen != _trayVisualGen) {
+          again = true;
+          continue;
+        }
+        _trayAppliedKey = appliedKey;
       }
-      _badgeActive = true;
-      final f = await _writeTrayBadgePngFile(
-        unreadCount,
-        const ui.Color(0xFF2563EB),
-        'anysend_tray_badge.png',
-      );
-      if (f == null) return;
-      _badgeIconPath = f;
-      await tray.trayManager.setIcon(f);
-      await tray.trayManager.setToolTip('Anysend ($unreadCount 条未读)');
     } catch (e) {
       debugPrint('tray badge update failed: $e');
+    } finally {
+      _trayRefreshing = false;
+      if (_trayRefreshPending && _trayReady) {
+        _trayRefreshPending = false;
+        unawaited(_refreshTrayVisual());
+      }
     }
   }
 

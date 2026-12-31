@@ -882,7 +882,7 @@ if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     // 离开会话：取消「打开即已读」状态，回列表后新消息重新计未读
-    widget.controller.leaveConversation();
+    widget.controller.leaveConversation(widget.conversationId);
     _searchCtrl.dispose();
     widget.controller.saveDraft(cid, text);
     super.dispose();

@@ -126,6 +126,8 @@ class AnysendController extends ChangeNotifier {
         onOpenConversationById?.call(conversationId);
     try {
       await shell.init();
+      // 启动时按本地真实未读总数刷新一次托盘角标，避免显示旧状态
+      _syncUnreadBadge();
     } catch (e) {
       debugPrint('shell init failed: $e');
     }
@@ -209,11 +211,13 @@ class AnysendController extends ChangeNotifier {
     clearConversationNotifications(conversationId);
     final mark = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
     final newest = lastActivityAt(conversationId);
-    if (convs.markRead(conversationId, newest > mark ? newest : mark)) {
-      // 已读水位推进后再同步角标，保证「读完一批」后托盘数字实时下降
-      _syncUnreadBadge();
-      _notifySoon();
-    }
+    final changed = convs.markRead(
+      conversationId,
+      newest > mark ? newest : mark,
+    );
+    // 无论水位是否推进都同步一次角标，避免异步更新残留旧数字
+    _syncUnreadBadge();
+    if (changed) _notifySoon();
   }
 
   bool togglePin(String conversationId) {
@@ -1020,9 +1024,13 @@ class AnysendController extends ChangeNotifier {
   List<ChatMessage> messagesFor(String conversationId) =>
       messages.where((m) => m.conversationId == conversationId).toList();
 
-  /// 离开会话页：取消「打开即已读」状态，回列表后新消息重新计未读
-  void leaveConversation() {
-    activeConversationId = '';
+  /// 离开会话页：取消「打开即已读」状态，回列表后新消息重新计未读。
+  /// 桌面切会话时旧页面 dispose 晚于新页面 initState，必须按会话 id 校验，
+  /// 否则会把新打开的会话状态清掉，导致正在看的会话仍挂未读角标。
+  void leaveConversation(String conversationId) {
+    if (activeConversationId == conversationId) {
+      activeConversationId = '';
+    }
   }
 
   bool hasFreshLanPeerForUser(String userId) {
