@@ -23,6 +23,12 @@ class WindowsIntegrationService {
   static const String _regPick = '$_regShell\\SendPick';
   static const String _regPickCmd = '$_regPick\\command';
 
+  /// 父键上必须写入的 REG_SZ 值（相对 HKCR 的路径），指向静态子命令树。
+  /// 只建 ExtendedSubCommandsKey 子键而不写这个值时，Explorer 不会展开二级菜单，
+  /// 点击父项会被当作无命令，弹出“该文件没有与之关联的应用…”。
+  static const String _regExtendedTarget =
+      r'*\shell\Anysend\ExtendedSubCommandsKey';
+
   /// 旧版错误级联结构：子项直接挂在父项下，及更早的单层命令。
   static const String _regLegacySelf = '$_regParent\\SendSelf';
   static const String _regLegacyPick = '$_regParent\\SendPick';
@@ -199,6 +205,7 @@ class WindowsIntegrationService {
   static List<List<String>> requiredContextMenuRegistryQueries() => [
     ['query', _regParent, '/v', 'MUIVerb'],
     ['query', _regParent, '/v', 'Icon'],
+    ['query', _regParent, '/v', 'ExtendedSubCommandsKey'],
     ['query', _regExtended],
     ['query', _regShell],
     ['query', _regSelf, '/v', 'MUIVerb'],
@@ -240,6 +247,17 @@ class WindowsIntegrationService {
         '/f',
       ],
       ['add', _regParent, '/v', 'Icon', '/t', 'REG_SZ', '/d', icon, '/f'],
+      [
+        'add',
+        _regParent,
+        '/v',
+        'ExtendedSubCommandsKey',
+        '/t',
+        'REG_SZ',
+        '/d',
+        _regExtendedTarget,
+        '/f',
+      ],
       ['add', _regSelf, '/v', 'MUIVerb', '/t', 'REG_SZ', '/d', '发送给自己', '/f'],
       ['add', _regSelf, '/v', 'Icon', '/t', 'REG_SZ', '/d', icon, '/f'],
       [
@@ -279,6 +297,16 @@ class WindowsIntegrationService {
       if (res.exitCode == 0) return false;
     }
     return true;
+  }
+
+  /// 旧版菜单缺少 ExtendedSubCommandsKey 值：仅当父键仍存在（用户没有主动移除菜单）
+  /// 且结构校验不通过时自动重写，修复升级后残留的错误注册表。
+  static Future<void> repairContextMenuIfNeeded() async {
+    if (!Platform.isWindows) return;
+    final parent = await Process.run('reg', ['query', _regParent]);
+    if (parent.exitCode != 0) return;
+    if (await isRegistered()) return;
+    await registerContextMenu();
   }
 
   static Future<void> _reg(List<String> args) async {

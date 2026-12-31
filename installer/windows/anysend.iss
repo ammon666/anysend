@@ -87,6 +87,8 @@ Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend"; ValueType: none; ValueNa
 ; 父级以 MUIVerb 显示名称；ExtendedSubCommandsKey\Shell 下定义两个 verb。
 Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend"; ValueType: string; ValueName: "MUIVerb"; ValueData: "发送到 Anysend"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"
+; 父键必须写入同名 REG_SZ 值指向子命令树，否则 Explorer 无法展开二级菜单，点击会报“没有关联应用”。
+Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend"; ValueType: string; ValueName: "ExtendedSubCommandsKey"; ValueData: "*\shell\Anysend\ExtendedSubCommandsKey"
 Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\ExtendedSubCommandsKey\Shell\SendSelf"; ValueType: string; ValueName: "MUIVerb"; ValueData: "发送给自己"
 Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\ExtendedSubCommandsKey\Shell\SendSelf"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\{#MyAppExeName}"",0"
 Root: HKCU; Subkey: "Software\Classes\*\shell\Anysend\ExtendedSubCommandsKey\Shell\SendSelf\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --send-self ""%1"""

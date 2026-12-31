@@ -446,6 +446,8 @@ class AnysendController extends ChangeNotifier {
     // Windows：修复开始菜单/桌面上指向旧安装位置的 Anysend 快捷方式
     // （指向已删除的旧 exe 时，任务栏按钮图标解析断链显示白块）
     unawaited(WindowsIntegrationService.fixStaleShortcuts());
+    // Windows：旧版右键菜单缺少 ExtendedSubCommandsKey 值，父键仍在时自动修复
+    unawaited(WindowsIntegrationService.repairContextMenuIfNeeded());
 
     lan.onPeersChanged = () => notifyListeners();
     lan.onDirectMessage = (data) {

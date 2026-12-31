@@ -70,6 +70,17 @@ void main() {
       ]);
       _expectCommand(commands, [
         'add',
+        parent,
+        '/v',
+        'ExtendedSubCommandsKey',
+        '/t',
+        'REG_SZ',
+        '/d',
+        r'*\shell\Anysend\ExtendedSubCommandsKey',
+        '/f',
+      ]);
+      _expectCommand(commands, [
+        'add',
         self,
         '/v',
         'MUIVerb',
@@ -131,6 +142,12 @@ void main() {
             WindowsIntegrationService.obsoleteContextMenuRegistryQueries();
 
         _expectCommand(required, ['query', parent, '/v', 'MUIVerb']);
+        _expectCommand(required, [
+          'query',
+          parent,
+          '/v',
+          'ExtendedSubCommandsKey',
+        ]);
         _expectCommand(required, ['query', extended]);
         _expectCommand(required, ['query', shell]);
         _expectCommand(required, ['query', '$self\\command', '/ve']);
