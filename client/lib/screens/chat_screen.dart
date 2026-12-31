@@ -241,8 +241,10 @@ if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
   bool _hasExt(String name, List<String> exts) =>
       exts.contains(p.extension(name).toLowerCase().replaceFirst('.', ''));
 
-  bool _isImageName(String name) =>
-      _hasExt(name, const ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp']);
+  bool _isImageName(String name) => _hasExt(
+        name,
+        const ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif'],
+      );
 
   bool _isVideoName(String name) =>
       _hasExt(name, const ['mp4', 'mov', 'mkv', 'webm', 'm4v', 'avi', '3gp']);
@@ -271,132 +273,220 @@ if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
     } catch (_) {}
   }
 
+  /// 缩略图/原图加载：失败（返回 null 或抛错）时立即清掉缓存，
+  /// 保证再次点击能重新下载解密，而不是永远卡在旧的失败 Future 上。
+  Future<String?> _loadMedia(
+    String key,
+    Future<String?> Function() loader,
+  ) async {
+    final existing = _mediaFutureCache[key];
+    if (existing != null) return existing;
+    final future = () async {
+      try {
+        final path = await loader();
+        if (path == null || path.isEmpty) {
+          _mediaFutureCache.remove(key);
+        }
+        return path;
+      } catch (_) {
+        _mediaFutureCache.remove(key);
+        return null;
+      }
+    }();
+    _mediaFutureCache[key] = future;
+    return future;
+  }
+
+  Future<String?> _loadThumb(ChatMessage m) =>
+      _loadMedia('t_${m.msgId}', () => widget.controller.ensureThumbnail(m));
+
+  Future<String?> _loadFull(ChatMessage m) =>
+      _loadMedia('f_${m.msgId}', () => widget.controller.ensureCachedMedia(m));
+
+  /// 安卓端限制大图解码宽度，避免高像素照片解码 OOM 或长时间卡在加载中；
+  /// 桌面端保留原尺寸解码。原图文件本身不受影响，保存时仍写出完整文件。
+  int? _viewerCacheWidth(BuildContext ctx) {
+    if (!Platform.isAndroid) return null;
+    final mq = MediaQuery.maybeOf(ctx);
+    final screenPx = mq == null
+        ? 1080
+        : (mq.size.shortestSide * mq.devicePixelRatio).round();
+    return screenPx.clamp(1080, 2048);
+  }
+
   /// 点击图片直接全屏预览。有缩略图时先显示缩略图，原图在后台下载解密后热替换。
   void _openImageViewer(BuildContext context, ChatMessage m, FileOffer offer) {
-    final c = widget.controller;
-    final thumbFuture = _mediaFutureCache.putIfAbsent(
-      't_${m.msgId}',
-      () => c.ensureThumbnail(m),
-    );
-    final fullFuture = _mediaFutureCache.putIfAbsent(
-      'f_${m.msgId}',
-      () => c.ensureCachedMedia(m),
-    );
     showDialog<void>(
       context: context,
+      barrierDismissible: false,
       useSafeArea: false,
       barrierColor: Colors.black,
       builder: (ctx) => Dialog.fullscreen(
-        backgroundColor: Colors.transparent,
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: GestureDetector(
-                onTap: () => Navigator.of(ctx).pop(),
-                // 查看器内同样支持长按（手机）/右键（桌面）保存
-                onLongPress: () => _viewerSave(m, offer, fullFuture),
-                onSecondaryTapUp: (_) => _viewerSave(m, offer, fullFuture),
-                child: InteractiveViewer(
-                  maxScale: 5,
-                  child: Center(
-                    // 有缩略图先秒显，原图就绪后无缝替换
-                    child: FutureBuilder<String?>(
-                      future: thumbFuture,
-                      builder: (ctx, tSnap) {
-                        final thumbPath = tSnap.data;
-                        if (tSnap.connectionState != ConnectionState.done ||
-                            thumbPath == null ||
-                            thumbPath.isEmpty) {
-                          return FutureBuilder<String?>(
-                            future: fullFuture,
-                            builder: (ctx, fSnap) {
-                              final fp = fSnap.data;
-                              if (fSnap.connectionState ==
-                                      ConnectionState.done &&
-                                  fp != null &&
-                                  fp.isNotEmpty) {
-                                return Image.file(
-                                  File(fp),
-                                  fit: BoxFit.contain,
-                                  errorBuilder: (_, _, _) =>
-                                      _viewerErrorWidget(),
-                                );
-                              }
-                              return const CircularProgressIndicator(
-                                strokeWidth: 2.4,
-                                color: Colors.white70,
-                              );
-                            },
-                          );
-                        }
-                        return FutureBuilder<String?>(
-                          future: fullFuture,
-                          builder: (ctx, fSnap) {
-                            final fp = fSnap.data;
-                            final loaded =
-                                fSnap.connectionState == ConnectionState.done &&
-                                fp != null &&
-                                fp.isNotEmpty;
-                            return Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                Image.file(
-                                  File(thumbPath),
-                                  fit: BoxFit.contain,
-                                  filterQuality: FilterQuality.medium,
-                                ),
-                                if (!loaded)
-                                  const Positioned(
-                                    bottom: 48,
-                                    child: SizedBox(
-                                      width: 20,
-                                      height: 20,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2.2,
-                                        color: Colors.white70,
-                                      ),
-                                    ),
-                                  ),
-                                if (loaded && fp != thumbPath)
-                                  Image.file(
-                                    File(fp),
-                                    fit: BoxFit.contain,
-                                    errorBuilder: (_, _, _) =>
-                                        _viewerErrorWidget(),
-                                  ),
-                              ],
-                            );
-                          },
-                        );
-                      },
-                    ),
+        backgroundColor: Colors.black,
+        child: StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            void retry() {
+              _mediaFutureCache.remove('t_${m.msgId}');
+              _mediaFutureCache.remove('f_${m.msgId}');
+              setDialogState(() {});
+            }
+
+            final thumbFuture = _loadThumb(m);
+            final fullFuture = _loadFull(m);
+            return _viewerFrame(
+              ctx,
+              m: m,
+              offer: offer,
+              thumbFuture: thumbFuture,
+              fullFuture: fullFuture,
+              onRetry: retry,
+              onClose: () => Navigator.of(ctx).pop(),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _viewerFrame(
+    BuildContext ctx, {
+    required ChatMessage m,
+    required FileOffer offer,
+    required Future<String?> thumbFuture,
+    required Future<String?> fullFuture,
+    required VoidCallback onRetry,
+    required VoidCallback onClose,
+  }) {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            // 点图片外的空白区域关闭；图片本体上的点击被内层吸收，
+            // 避免安卓上加载中/缩放时误触立刻关闭查看器
+            onTap: onClose,
+            child: InteractiveViewer(
+              maxScale: 5,
+              child: Center(
+                child: GestureDetector(
+                  onTap: () {},
+                  // 查看器内同样支持长按（手机）/右键（桌面）保存
+                  onLongPress: () => _viewerSave(m, offer, fullFuture),
+                  onSecondaryTapUp: (_) => _viewerSave(m, offer, fullFuture),
+                  child: _viewerImage(
+                    ctx,
+                    thumbFuture: thumbFuture,
+                    fullFuture: fullFuture,
+                    onRetry: onRetry,
                   ),
                 ),
               ),
             ),
-            SafeArea(
-              child: Align(
-                alignment: Alignment.topRight,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      onPressed: () => _viewerSave(m, offer, fullFuture),
-                      color: Colors.white,
-                      icon: const Icon(Icons.save_alt_rounded),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      color: Colors.white,
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
-      ),
+        SafeArea(
+          child: Align(
+            alignment: Alignment.topRight,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  onPressed: () => _viewerSave(m, offer, fullFuture),
+                  color: Colors.white,
+                  icon: const Icon(Icons.save_alt_rounded),
+                ),
+                IconButton(
+                  onPressed: onClose,
+                  color: Colors.white,
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _viewerImage(
+    BuildContext ctx, {
+    required Future<String?> thumbFuture,
+    required Future<String?> fullFuture,
+    required VoidCallback onRetry,
+  }) {
+    final cacheWidth = _viewerCacheWidth(ctx);
+    return FutureBuilder<String?>(
+      future: fullFuture,
+      builder: (ctx, fSnap) {
+        final fp = fSnap.data;
+        final fullReady = fSnap.connectionState == ConnectionState.done &&
+            fp != null &&
+            fp.isNotEmpty;
+        // 原图就绪后只渲染原图，不再同时叠着缩略图，降低安卓内存峰值
+        if (fullReady) {
+          return Image.file(
+            File(fp),
+            fit: BoxFit.contain,
+            cacheWidth: cacheWidth,
+            errorBuilder: (_, _, _) => _viewerErrorWidget(onRetry: onRetry),
+          );
+        }
+        return FutureBuilder<String?>(
+          future: thumbFuture,
+          builder: (ctx, tSnap) {
+            final tp = tSnap.data;
+            final thumbReady = tSnap.connectionState == ConnectionState.done &&
+                tp != null &&
+                tp.isNotEmpty;
+            if (!thumbReady) {
+              if (fSnap.connectionState == ConnectionState.done) {
+                return _viewerErrorWidget(onRetry: onRetry);
+              }
+              return const CircularProgressIndicator(
+                strokeWidth: 2.4,
+                color: Colors.white70,
+              );
+            }
+            final fullFailed = fSnap.connectionState == ConnectionState.done;
+            return Stack(
+              alignment: Alignment.center,
+              children: [
+                Image.file(
+                  File(tp),
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.medium,
+                  cacheWidth: cacheWidth,
+                  errorBuilder: (_, _, _) =>
+                      _viewerErrorWidget(onRetry: onRetry),
+                ),
+                if (fullFailed)
+                  Positioned(
+                    bottom: 48,
+                    child: TextButton.icon(
+                      onPressed: onRetry,
+                      icon: const Icon(Icons.refresh, color: Colors.white70),
+                      label: const Text(
+                        '原图加载失败，点此重试',
+                        style: TextStyle(color: Colors.white70),
+                      ),
+                    ),
+                  )
+                else
+                  const Positioned(
+                    bottom: 48,
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 
@@ -407,15 +497,37 @@ if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
     Future<String?> fullFuture,
   ) async {
     final fp = await fullFuture;
-    if (fp == null || fp.isEmpty) return;
+    if (fp == null || fp.isEmpty) {
+      if (mounted) showAnysendToast(context, '原图尚未就绪，请稍后再试');
+      return;
+    }
     if (!mounted) return;
     await _showImageActions(m, offer, fp);
   }
 
-  Widget _viewerErrorWidget() => const Padding(
-    padding: EdgeInsets.all(24),
-    child: Text('无法加载图片', style: TextStyle(color: Colors.white70)),
-  );
+  Widget _viewerErrorWidget({VoidCallback? onRetry}) => Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(24),
+              child: Text(
+                '无法加载图片',
+                style: TextStyle(color: Colors.white70),
+              ),
+            ),
+            if (onRetry != null)
+              TextButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh, color: Colors.white70),
+                label: const Text(
+                  '重试',
+                  style: TextStyle(color: Colors.white70),
+                ),
+              ),
+          ],
+        ),
+      );
 
   /// 图片气泡：点击放大预览，右键 / 长按弹出「保存 / 取消」，点保存才写盘。
   Widget _buildImageTile(ChatMessage m, FileOffer offer, String path) {
@@ -441,10 +553,7 @@ if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
   /// 还没缓存到本地的图片：后台解密到临时目录，成功即显示缩略图。
   Widget _buildImagePending(ChatMessage m, FileOffer offer) {
     // 缩略图优先：先解密小图秒显列表，点开大图才拉原图
-    final thumbFuture = _mediaFutureCache.putIfAbsent(
-      't_${m.msgId}',
-      () => widget.controller.ensureThumbnail(m),
-    );
+    final thumbFuture = _loadThumb(m);
     return FutureBuilder<String?>(
       future: thumbFuture,
       builder: (ctx, tSnap) {
@@ -458,10 +567,7 @@ if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
   }
 
   Widget _buildImagePendingFull(ChatMessage m, FileOffer offer) {
-    final fullFuture = _mediaFutureCache.putIfAbsent(
-      'f_${m.msgId}',
-      () => widget.controller.ensureCachedMedia(m),
-    );
+    final fullFuture = _loadFull(m);
     return FutureBuilder<String?>(
       future: fullFuture,
       builder: (ctx, snap) {

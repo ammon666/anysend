@@ -378,6 +378,8 @@ class AnysendController extends ChangeNotifier {
     _msgIds.clear();
     _previewCache.clear();
     _thumbCache.clear();
+    _previewInFlight.clear();
+    _thumbInFlight.clear();
     await storage.clearMessages();
     convs.forgetAll();
     session = null;
@@ -1566,6 +1568,7 @@ class AnysendController extends ChangeNotifier {
     'webp',
     'bmp',
     'heic',
+    'heif',
   ];
 
   bool isImageName(String name) {
@@ -1579,20 +1582,32 @@ class AnysendController extends ChangeNotifier {
 
   /// 缩略图缓存（key = 原图 blobId，value = 解密后的缩略图本地路径）
   final Map<String, String> _thumbCache = {};
-  final Set<String> _thumbInFlight = {};
+
+  /// 并发下载去重：保存进行中的 Future 而非布尔标记，
+  /// 否则后来者会拿到 null 快照并被 UI 永久缓存，导致图片一直打不开。
+  final Map<String, Future<String?>> _thumbInFlight = {};
+  final Map<String, Future<String?>> _previewInFlight = {};
 
   /// 强制登出原因（设备被解绑/禁用、Token 失效）。UI 层弹提示后置空。
   String? forcedLogoutReason;
 
   /// 通知点击/路由回调：由 HomeScreen 注册（conversationId -> 打开会话）
   void Function(String conversationId)? onOpenConversationById;
-  final Set<String> _previewInFlight = {};
 
   static const int _thumbMaxEdge = 320;
 
   static bool isImageFileName(String name) {
     final ext = p.extension(name).toLowerCase();
-    const imgs = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif'];
+    const imgs = [
+      '.jpg',
+      '.jpeg',
+      '.png',
+      '.webp',
+      '.bmp',
+      '.gif',
+      '.heic',
+      '.heif',
+    ];
     return imgs.contains(ext);
   }
 
@@ -1632,9 +1647,23 @@ class AnysendController extends ChangeNotifier {
     final cacheKey = offer.blobId ?? thumbBlobId;
     final cached = _thumbCache[cacheKey];
     if (cached != null && File(cached).existsSync()) return cached;
-    if (!_thumbInFlight.add(thumbBlobId)) {
-      return _thumbCache[cacheKey];
+    final inFlight = _thumbInFlight[cacheKey];
+    if (inFlight != null) return inFlight;
+    final future = _downloadThumbnail(s, cacheKey, thumbBlobId, fileKey);
+    _thumbInFlight[cacheKey] = future;
+    try {
+      return await future;
+    } finally {
+      _thumbInFlight.remove(cacheKey);
     }
+  }
+
+  Future<String?> _downloadThumbnail(
+    ClientSession s,
+    String cacheKey,
+    String thumbBlobId,
+    String fileKey,
+  ) async {
     try {
       final enc = await api.downloadEncryptedBlob(s, thumbBlobId);
       final plain = await crypto.decryptFileBytes(enc, fileKey);
@@ -1648,8 +1677,6 @@ class AnysendController extends ChangeNotifier {
     } catch (e) {
       debugPrint('thumb cache failed: $e');
       return null;
-    } finally {
-      _thumbInFlight.remove(thumbBlobId);
     }
   }
 
@@ -1689,16 +1716,30 @@ class AnysendController extends ChangeNotifier {
     }
     final cached = _previewCache[blobId];
     if (cached != null && File(cached).existsSync()) return cached;
-    if (!_previewInFlight.add(blobId)) return cached;
+    final inFlight = _previewInFlight[blobId];
+    if (inFlight != null) return inFlight;
+    final future = _downloadCachedMedia(s, blobId, fileKey, offer.fileName);
+    _previewInFlight[blobId] = future;
+    try {
+      return await future;
+    } finally {
+      _previewInFlight.remove(blobId);
+    }
+  }
+
+  Future<String?> _downloadCachedMedia(
+    ClientSession s,
+    String blobId,
+    String fileKey,
+    String fileName,
+  ) async {
     try {
       final enc = await api.downloadEncryptedBlob(s, blobId);
       final plain = await crypto.decryptFileBytes(enc, fileKey);
       final tmp = await getTemporaryDirectory();
       final dir = Directory(p.join(tmp.path, 'anysend_preview'));
       if (!dir.existsSync()) dir.createSync(recursive: true);
-      final safe = p
-          .basename(offer.fileName)
-          .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      final safe = p.basename(fileName).replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
       final target = File(p.join(dir.path, '${blobId}_$safe'));
       await target.writeAsBytes(plain, flush: true);
       _previewCache[blobId] = target.path;
@@ -1706,8 +1747,6 @@ class AnysendController extends ChangeNotifier {
     } catch (e) {
       debugPrint('preview cache failed: $e');
       return null;
-    } finally {
-      _previewInFlight.remove(blobId);
     }
   }
 
