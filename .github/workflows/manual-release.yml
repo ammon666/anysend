@@ -1,8 +1,19 @@
 name: Manual Client Release
-run-name: Publish AnySend clients (${{ github.sha }})
+run-name: Publish AnySend clients (${{ inputs.version || 'auto' }})
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "目标版本号（如 1.2.0 或 v1.2.0）；留空自动处理：当前版本未发布则沿用，已发布则自动递增补丁版本"
+        required: false
+        default: ""
+        type: string
+      build:
+        description: "构建号（仅手动指定 version 时生效；留空自动在当前 build 上 +1）"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   actions: read
@@ -19,26 +30,26 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       build: ${{ steps.meta.outputs.build }}
       tag: ${{ steps.meta.outputs.tag }}
+      commit: ${{ steps.meta.outputs.commit }}
     steps:
-      - name: Checkout the dispatched commit
+      - name: Checkout latest main
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
 
-      - name: Validate version and release slot
+      - name: Resolve version, bump if needed, and validate release slot
         id: meta
         env:
           GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_BUILD: ${{ inputs.build }}
         shell: bash
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
             echo "::error::Run this release workflow from the main branch."
-            exit 1
-          fi
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
-            echo "::error::Checked-out commit does not match the workflow dispatch commit."
             exit 1
           fi
 
@@ -47,18 +58,22 @@ jobs:
             echo "::error::Cannot parse client/pubspec.yaml version: $version_spec"
             exit 1
           fi
-          version="${BASH_REMATCH[1]}"
-          build="${BASH_REMATCH[2]}"
-          tag="v${version}"
+          current_version="${BASH_REMATCH[1]}"
+          current_build="${BASH_REMATCH[2]}"
 
-          if ! grep -Fxq "const String kAppVersion = '$version';" client/lib/version.dart; then
-            echo "::error::client/lib/version.dart kAppVersion does not match pubspec."
-            exit 1
-          fi
-          if ! grep -Fxq "const int kAppBuild = $build;" client/lib/version.dart; then
-            echo "::error::client/lib/version.dart kAppBuild does not match pubspec."
-            exit 1
-          fi
+          check_version_files() {
+            local v="$1" b="$2"
+            if ! grep -Fxq "const String kAppVersion = '$v';" client/lib/version.dart; then
+              echo "::error::client/lib/version.dart kAppVersion does not match pubspec ($v)."
+              exit 1
+            fi
+            if ! grep -Fxq "const int kAppBuild = $b;" client/lib/version.dart; then
+              echo "::error::client/lib/version.dart kAppBuild does not match pubspec ($b)."
+              exit 1
+            fi
+          }
+          check_version_files "$current_version" "$current_build"
+
           if ! grep -Eq 'versionCode[[:space:]]*=[[:space:]]*flutter\.versionCode' client/android/app/build.gradle.kts; then
             echo "::error::Android build.gradle.kts does not derive versionCode from Flutter/pubspec."
             exit 1
@@ -72,40 +87,122 @@ jobs:
             exit 1
           fi
 
-          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" >/dev/null 2>&1; then
-            echo "::error::Release ${tag} already exists. Bump the client version before publishing again."
-            exit 1
+          tag_taken() {
+            local t="$1"
+            if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${t}" >/dev/null 2>&1; then
+              return 0
+            fi
+            if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${t}" >/dev/null 2>&1; then
+              return 0
+            fi
+            if gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" 2>/dev/null | jq -e --arg tag "$t" 'any(.[]; .tag_name == $tag and .draft)' >/dev/null; then
+              return 0
+            fi
+            return 1
+          }
+
+          requested_version="$(printf '%s' "${REQUESTED_VERSION:-}" | tr -d '[:space:]')"
+          requested_version="${requested_version#v}"
+          requested_build="$(printf '%s' "${REQUESTED_BUILD:-}" | tr -d '[:space:]')"
+
+          if [[ -n "$requested_version" ]]; then
+            if [[ ! "$requested_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Invalid version input: ${requested_version} (expected X.Y.Z)"
+              exit 1
+            fi
+            if [[ "$(printf '%s\n%s\n' "$current_version" "$requested_version" | sort -V | tail -1)" != "$requested_version" ]]; then
+              echo "::error::Requested version ${requested_version} is lower than the current version ${current_version}."
+              exit 1
+            fi
+            target_version="$requested_version"
+            if [[ -n "$requested_build" ]]; then
+              if [[ ! "$requested_build" =~ ^[0-9]+$ ]]; then
+                echo "::error::Invalid build input: ${requested_build} (expected a number)"
+                exit 1
+              fi
+              if [[ "$target_version" == "$current_version" && "$requested_build" -le "$current_build" ]]; then
+                echo "::error::Build number ${requested_build} must be greater than the current build ${current_build}."
+                exit 1
+              fi
+              target_build="$requested_build"
+            else
+              target_build=$((current_build + 1))
+            fi
+            if tag_taken "v${target_version}"; then
+              echo "::error::Release or tag v${target_version} already exists."
+              exit 1
+            fi
+          else
+            if ! tag_taken "v${current_version}"; then
+              target_version="$current_version"
+              target_build="$current_build"
+            else
+              IFS='.' read -r major minor patch <<< "$current_version"
+              target_patch=$((patch + 1))
+              target_version="${major}.${minor}.${target_patch}"
+              target_build=$((current_build + 1))
+              while tag_taken "v${target_version}"; do
+                target_patch=$((target_patch + 1))
+                target_version="${major}.${minor}.${target_patch}"
+                target_build=$((target_build + 1))
+              done
+            fi
           fi
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
-            echo "::error::Git tag ${tag} already exists. Resolve it before publishing."
-            exit 1
+          tag="v${target_version}"
+
+          bumped=false
+          if [[ "$target_version" != "$current_version" || "$target_build" != "$current_build" ]]; then
+            bumped=true
+            sed -i -E "s/^version:.*/version: ${target_version}+${target_build}/" client/pubspec.yaml
+            sed -i -E "s/^const String kAppVersion = '.*';/const String kAppVersion = '${target_version}';/" client/lib/version.dart
+            sed -i -E "s/^const int kAppBuild = [0-9]+;/const int kAppBuild = ${target_build};/" client/lib/version.dart
+            grep -Fxq "version: ${target_version}+${target_build}" client/pubspec.yaml
+            check_version_files "$target_version" "$target_build"
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add client/pubspec.yaml client/lib/version.dart
+            if git diff --cached --quiet; then
+              echo "::error::Version bump produced no file changes."
+              exit 1
+            fi
+            git commit -m "chore(release): v${target_version}+${target_build} [skip ci]"
+            git push origin HEAD:refs/heads/main
+          else
+            check_version_files "$target_version" "$target_build"
           fi
-          existing_draft_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | jq -r --arg tag "$tag" '[.[] | select(.tag_name == $tag and .draft)][0].id // empty')"
-          if [[ -n "$existing_draft_id" ]]; then
-            echo "::error::A draft release for ${tag} already exists (id ${existing_draft_id}). Delete or publish it before rerunning."
-            exit 1
-          fi
+          release_commit="$(git rev-parse HEAD)"
 
           {
-            echo "version=$version"
-            echo "build=$build"
+            echo "version=$target_version"
+            echo "build=$target_build"
             echo "tag=$tag"
+            echo "commit=$release_commit"
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Release preflight"
             echo
-            echo "- Version: \`${version}+${build}\`"
+            echo "- Version: \`${target_version}+${target_build}\`"
             echo "- Tag: \`${tag}\`"
-            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Build commit: \`${release_commit}\`"
+            if [[ "$bumped" == "true" ]]; then
+              echo "- Version bump: \`${current_version}+${current_build}\` -> \`${target_version}+${target_build}\` (committed to main)"
+            else
+              echo "- Version bump: not needed (current version is not published yet)"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   build-windows:
     needs: prepare
     uses: ./.github/workflows/build-client-windows.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
 
   build-android:
     needs: prepare
     uses: ./.github/workflows/build-client-android.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
     secrets: inherit
 
   release:
@@ -209,6 +306,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           BUILD: ${{ needs.prepare.outputs.build }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.commit }}
         shell: bash
         run: |
           set -euo pipefail
@@ -230,7 +328,7 @@ jobs:
               if [[ "$ref_type" == "tag" && -n "$ref_sha" ]]; then
                 ref_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${ref_sha}" --jq '.object.sha' 2>/dev/null || true)"
               fi
-              if [[ "$ref_sha" == "$GITHUB_SHA" ]]; then
+              if [[ "$ref_sha" == "$RELEASE_SHA" ]]; then
                 gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" >/dev/null 2>&1 || true
               fi
             fi
@@ -255,7 +353,7 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           AnySend ${VERSION} (build ${BUILD})
 
-          Source commit: ${GITHUB_SHA}
+          Source commit: ${RELEASE_SHA}
 
           Windows and Android clients were built from this exact commit by this run, after the version was verified.
           Assets include the signed Android APK, the Windows per-user installer, the Windows portable ZIP, platform checksum files, and SHA256SUMS.txt.
@@ -263,7 +361,7 @@ jobs:
 
           release_id="$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
             -f tag_name="$TAG" \
-            -f target_commitish="$GITHUB_SHA" \
+            -f target_commitish="$RELEASE_SHA" \
             -f name="AnySend ${VERSION}" \
             -F draft=true \
             -f body="$(cat "$RUNNER_TEMP/release-notes.md")" \
@@ -285,7 +383,7 @@ jobs:
           gh release upload "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY"
 
           release_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}")"
-          jq -e --arg tag "$TAG" --arg sha "$GITHUB_SHA" \
+          jq -e --arg tag "$TAG" --arg sha "$RELEASE_SHA" \
             '.tag_name == $tag and .draft == true and .target_commitish == $sha' <<< "$release_json" >/dev/null
           actual_names="$(jq -r '.assets[].name' <<< "$release_json" | sort)"
           if [[ "$actual_names" != "$expected_names" ]]; then
@@ -320,8 +418,8 @@ jobs:
           if [[ "$tag_type" == "tag" ]]; then
             target_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${target_sha}" --jq '.object.sha')"
           fi
-          if [[ "$target_sha" != "$GITHUB_SHA" ]]; then
-            echo "::error::Release tag does not point to the dispatched commit."
+          if [[ "$target_sha" != "$RELEASE_SHA" ]]; then
+            echo "::error::Release tag does not point to the verified build commit."
             exit 1
           fi
 
@@ -331,7 +429,7 @@ jobs:
             echo "## Published AnySend ${VERSION} (build ${BUILD})"
             echo
             echo "- Release: ${release_url}"
-            echo "- Source commit: ${GITHUB_SHA}"
+            echo "- Source commit: ${RELEASE_SHA}"
             echo "- Assets: signed Android APK, Windows setup EXE, portable ZIP, platform checksums, and SHA256SUMS.txt"
             echo "- Both platforms were built in this run from the same commit using the reusable build workflows."
           } >> "$GITHUB_STEP_SUMMARY"

@@ -296,11 +296,19 @@ curl -s -b /tmp/anysend_admin.cookie -X POST -H "Content-Type: application/json"
 
 ### 1. 发布流程
 
-1. 改 `client/pubspec.yaml` 的 `version: X.Y.Z+N`，并同步 `client/lib/version.dart` 的 `kAppVersion` / `kAppBuild`（CI 会校验，不一致构建直接失败）。
-2. 打 tag：`git tag vX.Y.Z && git push origin vX.Y.Z`。
-3. `Build Windows Client` / `Build Android Client` 会自动把产物挂到该 tag 的 Release：
+**推荐：手动触发 GitHub Actions（自动递增版本号并创建 tag）**
+
+1. 打开 Actions → `Manual Client Release` → `Run workflow`，分支选 `main`。
+2. 参数均可留空：
+   - `version` 留空时，若当前 `client/pubspec.yaml` 版本还没有对应的 Release/tag，就直接发布当前版本；若已发布过，则自动把补丁版本 +1、build 号 +1（例：`1.1.12+23` → `1.1.13+24`），自动修改 `client/pubspec.yaml` 与 `client/lib/version.dart`，提交 `chore(release): vX.Y.Z+N [skip ci]` 并推送到 `main`。
+   - 也可以手动填 `version`（如 `1.2.0` 或 `v1.2.0`，用于次版本/大版本发布），`build` 留空时自动在当前 build 上 +1。
+3. 工作流会基于上述提交重新构建两端客户端、校验 APK 签名与各文件 SHA-256，自动创建指向该提交的 tag `vX.Y.Z`，发布 Release 并设为 Latest：
    - Windows：`anysend-setup-X.Y.Z+N.exe`（免 UAC 安装版）、`anysend-windows-x64.zip`（绿色版，仅备用）、`windows-checksums.json`
    - Android：`anysend-android-X.Y.Z+N.apk`、`android-checksums.json`
+   - 另附 `SHA256SUMS.txt`
+
+> 版本号文件必须同步：`client/pubspec.yaml` 的 `version` 与 `client/lib/version.dart` 的 `kAppVersion` / `kAppBuild` 不一致时工作流会直接失败（自动递增时会同时改好两处）。
+> 旧的打 tag 方式（`git tag vX.Y.Z && git push origin vX.Y.Z`）仍可用，`Build Windows Client` / `Build Android Client` 会自动把产物挂到该 tag 的 Release；但推荐统一走 `Manual Client Release`，避免 tag 与构建产物版本不一致。
 
 ### 2. 客户端读取的清单
 
