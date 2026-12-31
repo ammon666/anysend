@@ -1,6 +1,6 @@
 # Anysend
 
-> 面向小团队 / 家庭 / 个人多设备（**< 50 人**）的开源软件：类 LocalSend 的局域网极速互传 + 互联网跨网中转 + 端到端加密离线消息/文件 + 自建 ntfy 无 GMS 推送。Android / Windows 双端共用一套 Flutter 代码，服务端为 Rust（Axum + SQLite）单镜像。
+> 面向小团队 / 家庭 / 个人多设备的开源软件：类 LocalSend 的局域网极速互传 + 互联网跨网中转 + 端到端加密离线消息/文件 + 自建 ntfy 无 GMS 推送。Android / Windows 双端共用一套 Flutter 代码，服务端为 Rust（Axum + SQLite）单镜像。
 
 **当前版本：`v1.1.9+20`**（客户端与服务端同仓库，发布走 GitHub Releases，客户端内置自动更新）。
 
